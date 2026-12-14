@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AudioDeck
+GenericName=Sound Card Control Panel
+Comment=Speakers, equalizer and volume for every sound card
+Exec=audiodeck
+Icon=org.audiodeck.AudioDeck
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=sound;audio;equalizer;mixer;sound blaster;realtek;alsa;

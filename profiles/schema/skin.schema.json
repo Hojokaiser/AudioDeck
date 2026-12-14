@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://audiodeck.invalid/schema/skin.schema.json",
+  "title": "AudioDeck skin (skins/<id>/skin.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "name": { "type": "string" },
+    "theme": { "enum": ["Light", "Dark"], "description": "Style of standard controls (drop-downs, scrollbars)." },
+    "cornerRadius": { "type": "number" },
+    "effectDisplay": { "enum": ["slider", "knob"] },
+    "displayFont": { "type": "string" }, "bodyFont": { "type": "string" },
+    "backgroundOpacity": { "type": "number", "minimum": 0, "maximum": 1 },
+    "images": {
+      "type": "object", "additionalProperties": false,
+      "properties": { "logo": { "type": "string" }, "sidebar": { "type": "string" }, "background": { "type": "string" } },
+      "description": "\"skin:file.png\" loads from this skin folder."
+    },
+    "colors": {
+      "type": "object", "additionalProperties": false,
+      "patternProperties": {},
+      "properties": {
+        "background": { "$ref": "#/definitions/c" }, "sidebar": { "$ref": "#/definitions/c" }, "card": { "$ref": "#/definitions/c" },
+        "cardHover": { "$ref": "#/definitions/c" }, "stroke": { "$ref": "#/definitions/c" }, "track": { "$ref": "#/definitions/c" },
+        "hover": { "$ref": "#/definitions/c" }, "selected": { "$ref": "#/definitions/c" }, "control": { "$ref": "#/definitions/c" },
+        "controlHover": { "$ref": "#/definitions/c" }, "text": { "$ref": "#/definitions/c" }, "text2": { "$ref": "#/definitions/c" },
+        "text3": { "$ref": "#/definitions/c" }, "accentA": { "$ref": "#/definitions/c" }, "accentB": { "$ref": "#/definitions/c" },
+        "onAccent": { "$ref": "#/definitions/c" }, "hero": { "$ref": "#/definitions/c" }, "heroEnd": { "$ref": "#/definitions/c" },
+        "heroStroke": { "$ref": "#/definitions/c" }, "plot": { "$ref": "#/definitions/c" }, "grid": { "$ref": "#/definitions/c" },
+        "good": { "$ref": "#/definitions/c" }, "bad": { "$ref": "#/definitions/c" }
+      }
+    }
+  },
+  "definitions": { "c": { "type": "string", "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$" } }
+}

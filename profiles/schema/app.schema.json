@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://audiodeck.invalid/schema/app.schema.json",
+  "title": "AudioDeck device navigation (app.json)",
+  "description": "Sidebar pages for one device. Lives next to device.json. Without it, every panel is listed alphabetically.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "outputSwitch": { "type": "string", "description": "Name of an enum value with Headphones/Speakers-style options, shown as a quick switch in the sidebar." },
+    "navigation": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "header": { "type": "string", "description": "Section header text." },
+          "panel": { "type": "string", "description": "Panel id = file name in panels/ without .json." }
+        }
+      }
+    }
+  }
+}

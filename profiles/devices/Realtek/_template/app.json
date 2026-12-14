@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../schema/app.schema.json",
+  "navigation": [
+    { "panel": "playback" },
+    { "panel": "recording" },
+    { "panel": "jacks" }
+  ]
+}

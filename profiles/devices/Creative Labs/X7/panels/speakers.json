@@ -1,0 +1,37 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "Speakers", "icon": "SpeakerMultiple", "subtitle": "Where the sound goes, and how your speakers are set up.",
+  "sections": [
+    { "style": "plain", "controls": [ { "type": "choice", "bind": "Output", "height": 60, "options": [
+      { "label": "Headphones", "icon": "Headphones", "description": "Front headphone jacks, driven by the X7's headphone amplifier" },
+      { "label": "Speakers", "icon": "SpeakerMultiple", "description": "Line out, optical and the built-in speaker amplifier on the back" } ] } ] },
+    { "title": "Speaker layout", "style": "card", "controls": [
+      { "type": "speakers", "bind": "SpeakerLayout", "mode": "SpeakerMode", "output": "Output", "surround": "SurroundOn",
+        "levels":   { "FL": "LevelFL", "FR": "LevelFR", "C": "LevelC", "Sub": "LevelSub", "RL": "LevelRL", "RR": "LevelRR" },
+        "polarity": { "FL": "PolarityFL", "FR": "PolarityFR", "C": "PolarityC", "Sub": "PolaritySub", "RL": "PolarityRL", "RR": "PolarityRR" } } ] },
+    { "title": "Speaker output", "style": "card", "controls": [
+      { "type": "segmented", "label": "Output target", "icon": "ExportVariant", "description": "Which back-panel output carries the speaker signal", "bind": "OutputTarget",
+        "options": [ { "label": "Line Out" }, { "label": "Amplifier Out", "description": "Built-in amp" }, { "label": "Line + Amplifier" } ] },
+      { "type": "segmented", "label": "Speaker model", "icon": "SpeakerWireless", "description": "Creative's tuning for its own E-MU XM7 speakers", "bind": "SpeakerModel",
+        "options": [ { "label": "Other Speakers" }, { "label": "E-MU XM7" } ] },
+      { "type": "toggle", "label": "Centre speaker above the screen", "icon": "MonitorSpeaker", "bind": "CenterAboveScreen",
+        "description": "Turn on if your centre speaker sits above rather than below the screen" } ] },
+    { "title": "Bass management", "style": "card", "controls": [
+      { "type": "toggle", "label": "Bass redirection", "icon": "ArrowDecision", "bind": "BassRedirection",
+        "description": "Sends low frequencies from small speakers to the subwoofer" },
+      { "type": "slider", "label": "Crossover frequency", "icon": "SineWave", "bind": "SpeakerCrossover", "min": 40, "max": 250, "step": 10, "unit": "Hz",
+        "description": "Below this frequency, sound goes to the subwoofer" },
+      { "type": "toggle", "label": "Subwoofer gain", "icon": "Speaker", "bind": "SubwooferGainOn",
+        "description": "Extra level for the subwoofer channel" } ] },
+    { "title": "Audio mode", "style": "card", "controls": [
+      { "type": "toggle", "label": "Direct Mode", "icon": "ArrowRightBold", "bind": "DirectMode",
+        "description": "Bit-perfect playback: bypasses the SBX processor and every effect" },
+      { "type": "toggle", "label": "Direct Mode (SPDIF-In)", "icon": "Toslink", "bind": "DirectModeSpdif",
+        "description": "Passes the optical input straight through, unprocessed" },
+      { "type": "toggle", "label": "High Power Amplification", "icon": "Flash", "bind": "HighPower",
+        "description": "More power from the built-in speaker amplifier",
+        "confirm": "High Power Amplification makes the speaker amplifier much louder. Turn your volume down first, and only use it with speakers rated for the extra power." },
+      { "type": "toggle", "label": "Headphone Surround for Line/Optical Out", "icon": "HeadphonesSettings", "bind": "HeadphoneSurroundLineOut",
+        "description": "Use headphone virtual surround on the line and optical outputs (for external headphone amps)" } ] }
+  ]
+}

@@ -1,0 +1,47 @@
+id: org.audiodeck.AudioDeck
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions: [org.freedesktop.Sdk.Extension.rust-stable]
+command: audiodeck
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --share=network             # community profiles
+  - --device=all               # sound cards: /dev/snd and /dev/hidraw*
+  - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0
+  - --system-talk-name=org.freedesktop.systemd1   # "Give permission" for USB devices; systemd asks for the password every time
+modules:
+  # The runtime's PipeWire lacks the filter chain that the equalizer is made of. Kept apart in /app/pipewire, only the equalizer uses it.
+  - name: pipewire
+    buildsystem: meson
+    config-opts: [--prefix=/app/pipewire, --libdir=lib, --buildtype=release, -Dauto_features=disabled, '-Dsession-managers=[]', -Dspa-plugins=enabled, -Dsupport=enabled, -Daudioconvert=enabled, -Ddbus=enabled]
+    post-install:
+      # PipeWire lets a Flatpak change sound settings only when it calls itself a manager
+      - install -d /app/pipewire/manager && sed 's/^context.properties = {/&\n    media.category = Manager/' /app/pipewire/share/pipewire/client.conf > /app/pipewire/manager/client.conf && grep -q Manager /app/pipewire/manager/client.conf
+    cleanup: ['/pipewire/include', '/pipewire/lib/pkgconfig', '/pipewire/share/man', '/pipewire/share/locale']
+    sources:
+      - type: git
+        url: https://gitlab.freedesktop.org/pipewire/pipewire.git
+        tag: 1.6.12
+        commit: d3069f761fe7d6e54980d55d59de22ce8cdf6bb4
+  - name: audiodeck
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      build-args: [--share=network]   # cargo downloads the libraries in Cargo.lock; Flathub wants them listed as sources instead
+      env:
+        CARGO_HOME: /run/build/audiodeck/cargo
+    build-commands:
+      - cargo build --release --locked
+      - install -Dm755 target/release/audiodeck /app/bin/audiodeck
+      - install -d /app/share/audiodeck && cp -r profiles /app/share/audiodeck/
+      - install -Dm644 packaging/flatpak/org.audiodeck.AudioDeck.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/org.audiodeck.AudioDeck.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 packaging/flatpak/icon.svg /app/share/icons/hicolor/scalable/apps/org.audiodeck.AudioDeck.svg
+    sources:
+      - type: dir
+        path: ../..
+        skip: [old-dotnet, dist, target, docs]

@@ -1,0 +1,12 @@
+// Clean light skin with an orange accent. Only colours that differ from the built-in light palette are needed.
+{
+  "$schema": "../../schema/skin.schema.json",
+  "name": "Studio Light",
+  "theme": "Light",
+  "cornerRadius": 12,
+  "effectDisplay": "slider",
+  "colors": {
+    "accentA": "#F26A1B",
+    "accentB": "#FF9B42"
+  }
+}

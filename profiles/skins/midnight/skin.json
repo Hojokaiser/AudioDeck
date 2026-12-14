@@ -1,0 +1,16 @@
+{
+  "$schema": "../../schema/skin.schema.json",
+  "name": "Midnight",
+  "theme": "Dark",
+  "cornerRadius": 14,
+  "effectDisplay": "knob",
+  "colors": {
+    "background": "#0D0E12", "sidebar": "#111217", "card": "#17191F", "cardHover": "#1C1E25",
+    "stroke": "#262832", "track": "#2A2D38", "hover": "#1E2028", "selected": "#2A1820",
+    "control": "#1E2028", "controlHover": "#262832",
+    "text": "#F2F3F5", "text2": "#A2A7B5", "text3": "#6C7182",
+    "accentA": "#FF2E55", "accentB": "#FF8A3D", "onAccent": "#FFFFFF",
+    "hero": "#2A1420", "heroEnd": "#17191F", "heroStroke": "#3A2030",
+    "plot": "#111217", "grid": "#22242D", "good": "#3DDC84", "bad": "#FF5C6C"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "SBX Pro Studio", "icon": "Waveform", "subtitle": "Sound Blaster's audio effects, processed inside the X7.",
+  "sections": [
+    { "style": "hero", "overline": "SBX Pro Studio", "title": "Acoustic Engine", "icon": "Waveform",
+      "description": "Master switch for every effect on this page. Turn it off to hear the untouched signal. Scout Mode and SBX can't run at the same time.",
+      "controls": [ { "type": "toggle", "bind": "Sbx" } ] },
+    { "title": "Effects", "style": "card", "controls": [
+      { "type": "effect", "label": "Surround", "icon": "SurroundSound", "description": "Virtual surround from any stereo source",
+        "toggle": "SurroundOn", "level": "SurroundLevel" },
+      { "type": "effect", "label": "Crystalizer", "icon": "Creation", "description": "Restores detail lost in compressed audio",
+        "toggle": "CrystalizerOn", "level": "CrystalizerLevel" },
+      { "type": "effect", "label": "Bass", "icon": "SineWave", "description": "Adds weight to the low end",
+        "toggle": "BassOn", "level": "BassLevel",
+        "items": [ { "type": "slider", "label": "Crossover", "bind": "BassCrossover", "min": 10, "max": 500, "step": 10, "unit": "Hz" } ] },
+      { "type": "effect", "label": "Smart Volume", "icon": "VolumeHigh", "description": "Evens out sudden loud and quiet parts",
+        "toggle": "SmartVolumeOn", "level": "SmartVolumeLevel",
+        "items": [ { "type": "segmented", "bind": "SmartVolumeMode", "options": [
+          { "label": "Normal" }, { "label": "Loud" }, { "label": "Night" } ] } ] },
+      { "type": "effect", "label": "Dialog+", "icon": "MessageText", "description": "Brings voices forward in films and games",
+        "toggle": "DialogPlusOn", "level": "DialogPlusLevel" } ] }
+  ]
+}

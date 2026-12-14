@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "Jacks", "icon": "Connection", "subtitle": "How the codec reacts when you plug things in.",
+  "sections": [ { "style": "card", "controls": [
+    { "type": "segmented", "label": "Auto-mute", "icon": "VolumeOff", "description": "Mute the speakers when headphones are plugged in",
+      "bind": "AutoMute", "options": [ { "label": "Off", "value": "Disabled" }, { "label": "On", "value": "Enabled" } ] },
+    { "type": "segmented", "label": "Loopback mixing", "icon": "Repeat", "description": "Send inputs straight to the outputs",
+      "bind": "LoopbackMixing", "options": [ { "label": "Off", "value": "Disabled" }, { "label": "On", "value": "Enabled" } ] } ] } ]
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": "../../../schema/app.schema.json",
+  "outputSwitch": "Output",
+  "navigation": [
+    { "panel": "home" },
+    { "header": "Sound" },
+    { "panel": "acoustic-engine" },
+    { "panel": "equalizer" },
+    { "panel": "cinematic" },
+    { "header": "Output" },
+    { "panel": "speakers" },
+    { "panel": "headphones" },
+    { "header": "Gaming & voice" },
+    { "panel": "scout" },
+    { "panel": "crystalvoice" },
+    { "header": "Device" },
+    { "panel": "advanced" }
+  ]
+}

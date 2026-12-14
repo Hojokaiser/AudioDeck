@@ -1,0 +1,289 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://audiodeck.invalid/schema/device.schema.json",
+  "title": "AudioDeck device profile (device.json)",
+  "description": "Describes one sound card: how to recognise it and how to read/write its settings. Lives in devices/<Vendor>/<Model>/device.json.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "vendor": {
+      "type": "string",
+      "description": "Manufacturer, e.g. \"Creative Labs\"."
+    },
+    "model": {
+      "type": "string",
+      "description": "Product or chip, e.g. \"Sound Blaster X7\" or \"ALC1220\"."
+    },
+    "description": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Profile version (semver). Bump it when you publish changes."
+    },
+    "authors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "image": {
+      "type": "string",
+      "description": "Device picture, relative to the profile folder, e.g. \"images/device.png\"."
+    },
+    "base": {
+      "type": "string",
+      "description": "Inherit commands, values, transports and panels from another profile, e.g. \"Realtek/_template\"."
+    },
+    "match": {
+      "type": "array",
+      "description": "The profile is used when any rule matches detected hardware. Exact matches beat wildcards.",
+      "items": {
+        "type": "object",
+        "required": [
+          "bus"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "bus": {
+            "enum": [
+              "usb-hid",
+              "hda"
+            ],
+            "description": "usb-hid: USB device with a HID control interface. hda: HD Audio codec (onboard audio)."
+          },
+          "vid": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{4}$",
+            "description": "usb-hid: USB vendor id in hex (lsusb shows it)."
+          },
+          "pid": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{4}$",
+            "description": "usb-hid: USB product id in hex."
+          },
+          "interface": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "usb-hid: interface number of the HID control interface (Windows: MI_xx)."
+          },
+          "vendor": {
+            "type": "string",
+            "description": "hda: codec vendor as Linux reports it in /proc/asound/card*/codec#*, e.g. \"Realtek\"."
+          },
+          "codec": {
+            "type": "string",
+            "description": "hda: codec name, e.g. \"ALC1220\". Wildcards allowed: \"ALC12*\", \"*\"."
+          }
+        }
+      }
+    },
+    "transports": {
+      "type": "object",
+      "description": "How to talk to the device on each OS. Keys: linux, windows, any.",
+      "propertyNames": {
+        "enum": [
+          "linux",
+          "windows",
+          "any"
+        ]
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "hid",
+              "alsa",
+              "none"
+            ],
+            "description": "hid: vendor protocol over HID reports (commands). alsa: Linux mixer controls (values[].control). none: no control on this OS."
+          },
+          "reportSize": {
+            "type": "integer",
+            "default": 64,
+            "description": "hid: output report size in bytes, without the report id."
+          },
+          "reportId": {
+            "type": "integer",
+            "default": 0
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "default": 150,
+            "description": "hid: how long to wait for a reply."
+          },
+          "settleMs": {
+            "type": "integer",
+            "default": 30,
+            "description": "hid: pause after each packet."
+          },
+          "note": {
+            "type": "string",
+            "description": "Shown to the user, e.g. why there is no control on this OS."
+          }
+        }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "description": "hid: named packets. Values point at them with \"set\" and \"get\".",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "send"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "send": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/template"
+            },
+            "description": "Packets sent in order."
+          },
+          "reply": {
+            "$ref": "#/definitions/template",
+            "description": "Reply to wait for (get). {value:...} is captured; other fields must match."
+          }
+        }
+      }
+    },
+    "values": {
+      "type": "object",
+      "description": "Settings the UI can bind to. The key is the name panels use (\"bind\": \"EqOn\").",
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": [
+              "number",
+              "bool",
+              "enum"
+            ],
+            "default": "number"
+          },
+          "label": {
+            "type": "string"
+          },
+          "set": {
+            "type": "string",
+            "description": "hid: command used to write."
+          },
+          "get": {
+            "type": "string",
+            "description": "hid: command used to read."
+          },
+          "args": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "hid: numbers for the template fields, e.g. { \"family\": 150, \"id\": 9 }."
+          },
+          "control": {
+            "type": "string",
+            "description": "alsa: mixer control name, e.g. \"Master Playback Volume\" (amixer controls lists them)."
+          },
+          "index": {
+            "type": "integer",
+            "default": 0,
+            "description": "alsa: control index when several share a name."
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "hid enum: label → raw value, e.g. { \"Headphones\": 1 }."
+          },
+          "default": {
+            "type": "number"
+          },
+          "remember": {
+            "type": "boolean",
+            "description": "The device can't report this value: remember the last one locally."
+          },
+          "readOptions": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "enum: raw value read back (as text) -> label, when the device reports other numbers than it is sent"
+          }
+        }
+      }
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "linux": {
+          "type": "string",
+          "description": "Instructions shown when the device can't be opened on Linux."
+        },
+        "udevRule": {
+          "type": "string",
+          "description": "udev rule line, e.g. SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"041e\", ATTRS{idProduct}==\"323a\", TAG+=\"uaccess\""
+        },
+        "windows": {
+          "type": "string"
+        }
+      }
+    },
+    "variants": {
+      "type": "array",
+      "description": "Colour editions of the same hardware. The user picks theirs; the first one is the default.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string",
+            "description": "Picture of this edition, relative to the profile folder"
+          },
+          "colors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+            },
+            "description": "Swatch: body colour, accent colour"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "vendor",
+    "model"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "template": {
+      "type": "string",
+      "description": "Byte template: hex bytes and {arg:format} fields, e.g. \"20 00 {id*2:u8} {value:f32be}\". Formats: u8 i8 u16le u16be i16le i16be u32le u32be i32le i32be f32le f32be. Args may use *N, +N, -N.",
+      "pattern": "^(\\s*([0-9A-Fa-f]{2}|\\{[A-Za-z_][A-Za-z0-9_]*\\s*([*+-]\\s*[0-9.]+)?:(u8|i8|u16le|u16be|i16le|i16be|u32le|u32be|i32le|i32be|f32le|f32be)\\}))*\\s*$"
+    }
+  }
+}

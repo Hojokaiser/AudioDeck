@@ -1,0 +1,23 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "CrystalVoice", "icon": "Microphone", "subtitle": "Voice processing for the X7's microphone input.",
+  "sections": [
+    { "style": "hero", "overline": "Microphone", "title": "CrystalVoice", "icon": "Microphone",
+      "description": "Master switch for the X7's microphone effects.", "controls": [ { "type": "toggle", "bind": "CrystalVoice" } ] },
+    { "title": "Clean up", "style": "card", "controls": [
+      { "type": "toggle", "label": "Acoustic Echo Cancellation", "icon": "Repeat", "bind": "CvEchoCancel",
+        "description": "Stops your speakers' sound from coming back through the microphone" },
+      { "type": "toggle", "label": "Noise Reduction", "icon": "VolumeOff", "bind": "CvNoiseReduction",
+        "description": "Removes steady background noise such as fans" },
+      { "type": "effect", "label": "Smart Volume", "icon": "VolumeHigh", "description": "Keeps your voice at an even level",
+        "toggle": "CvSmartVolume", "level": "CvSmartVolumeLevel", "display": "slider" } ] },
+    { "title": "Focus", "style": "card", "controls": [
+      { "type": "toggle", "label": "Focus", "icon": "Target", "bind": "CvFocus",
+        "description": "Only picks up sound from in front of the microphone" },
+      { "type": "slider", "label": "Focus angle", "icon": "AngleAcute", "bind": "CvFocusAngle", "min": 20, "max": 180, "step": 5, "unit": "°",
+        "description": "How wide the pick-up zone is" } ] },
+    { "title": "Effects", "style": "card", "controls": [
+      { "type": "toggle", "label": "Voice FX", "icon": "Robot", "bind": "CvFx", "description": "Changes how your voice sounds" },
+      { "type": "toggle", "label": "Mic EQ", "icon": "Equalizer", "bind": "CvMicEq", "description": "Equalizer on the microphone signal" } ] }
+  ]
+}

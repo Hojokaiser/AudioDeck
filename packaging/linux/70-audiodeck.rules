@@ -1,0 +1,6 @@
+# Lets the logged-in user reach the HID control interface of supported USB sound cards.
+# Install:  sudo cp 70-audiodeck.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger
+# Optional: copy to /etc/udev/rules.d by hand. AudioDeck's "Device access" page does the same for the device you have.
+
+# Creative Labs Sound Blaster X7
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="041e", ATTRS{idProduct}=="323a", TAG+="uaccess"

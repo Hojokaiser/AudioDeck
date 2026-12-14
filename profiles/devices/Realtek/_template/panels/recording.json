@@ -1,0 +1,14 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "Recording", "icon": "Microphone", "subtitle": "Microphone and line-in.",
+  "sections": [
+    { "style": "card", "controls": [
+      { "type": "effect", "label": "Capture", "icon": "Microphone", "toggle": "CaptureOn", "level": "CaptureVolume", "scale": 1, "display": "slider" },
+      { "type": "segmented", "label": "Input", "icon": "Import", "bind": "InputSource", "options": [
+        { "label": "Front mic", "value": "Front Mic" }, { "label": "Rear mic", "value": "Rear Mic" }, { "label": "Line in", "value": "Line" } ] } ] },
+    { "title": "Mic boost", "style": "card", "controls": [
+      { "type": "slider", "label": "Mic", "bind": "MicBoost", "unit": "%" },
+      { "type": "slider", "label": "Front mic", "bind": "FrontMicBoost", "unit": "%" },
+      { "type": "slider", "label": "Rear mic", "bind": "RearMicBoost", "unit": "%" } ] }
+  ]
+}

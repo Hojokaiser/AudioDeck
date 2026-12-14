@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "Scout Mode", "icon": "GamepadVariant", "subtitle": "Hear opponents before they hear you.",
+  "sections": [
+    { "style": "hero", "overline": "Gaming", "title": "Scout Mode", "icon": "GamepadVariant",
+      "description": "Lifts quiet in-game sounds such as footsteps and reloads so you can locate them sooner.",
+      "controls": [ { "type": "toggle", "bind": "ScoutMode" } ] },
+    { "title": "Tips", "style": "card", "controls": [
+      { "type": "text", "icon": "Star", "label": "Pair it with an EQ preset", "text": "The Footsteps preset lifts 1–8 kHz, where steps and reloads sit." },
+      { "type": "button", "label": "Open the equalizer", "description": "Pick the Footsteps preset", "text": "Equalizer", "icon": "Equalizer", "panel": "equalizer" } ] }
+  ]
+}

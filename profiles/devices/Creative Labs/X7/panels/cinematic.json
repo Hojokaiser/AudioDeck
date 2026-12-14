@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "Cinematic", "icon": "Filmstrip", "subtitle": "How Dolby film soundtracks are played back.",
+  "sections": [
+    { "title": "Dynamic range", "description": "Films mix whispers and explosions far apart. Compress the range when you can't play loud.", "style": "plain",
+      "controls": [ { "type": "choice", "bind": "CinematicDrc", "height": 56, "options": [
+        { "label": "Full", "icon": "Waveform", "description": "The full cinema range: quiet whispers, huge explosions" },
+        { "label": "Normal", "icon": "SineWave", "description": "Slightly compressed for living rooms" },
+        { "label": "Night", "icon": "WeatherNight", "description": "Strongly compressed so you can hear dialogue at low volume" } ] } ] }
+  ]
+}

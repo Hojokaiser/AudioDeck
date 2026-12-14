@@ -1,0 +1,17 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "Home", "icon": "Home", "subtitle": "Your Sound Blaster X7 at a glance.",
+  "sections": [
+    { "style": "card", "controls": [ { "type": "device", "text": "Connected device", "height": 210,
+        "description": "Audio plays through your system's own USB audio driver. AudioDeck talks to the X7's sound processor over its separate control interface, so it works with Microsoft's USB Audio 2.0 driver and on Linux.",
+        "items": [ { "type": "segmented", "bind": "Output", "options": [
+          { "label": "Headphones", "icon": "Headphones" }, { "label": "Speakers", "icon": "Speaker" } ] } ] } ] },
+    { "title": "Quick access", "style": "plain", "controls": [ { "type": "tiles", "items": [
+        { "panel": "acoustic-engine", "toggle": "Sbx", "description": "Surround, Crystalizer, Bass, Smart Volume, Dialog+" },
+        { "panel": "equalizer", "toggle": "EqOn", "description": "10-band EQ with factory presets" },
+        { "panel": "speakers", "description": "Layout, bass management, calibration" },
+        { "panel": "cinematic", "description": "Dolby dynamic range for films" },
+        { "panel": "scout", "toggle": "ScoutMode", "description": "Hear footsteps first" },
+        { "panel": "crystalvoice", "toggle": "CrystalVoice", "description": "Microphone voice processing" } ] } ] }
+  ]
+}

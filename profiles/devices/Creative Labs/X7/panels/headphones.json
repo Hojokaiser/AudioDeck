@@ -1,0 +1,19 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "Headphones", "icon": "Headphones", "subtitle": "The X7's headphone amplifier.",
+  "sections": [
+    { "style": "hero", "overline": "Output", "title": "Headphones", "icon": "Headphones",
+      "description": "Sends sound to the front headphone jacks instead of the speakers.",
+      "controls": [ { "type": "choice", "bind": "Output", "height": 48, "options": [
+        { "label": "Headphones", "icon": "Headphones" }, { "label": "Speakers", "icon": "SpeakerMultiple" } ] } ] },
+    { "title": "Amplifier", "style": "card", "controls": [
+      { "type": "toggle", "label": "High gain (600 Ω)", "icon": "Gauge", "bind": "HeadphoneHighGain",
+        "description": "Off (Normal) suits 32–300 Ω headphones. Turn on only for 600 Ω studio headphones.",
+        "confirm": "High gain is for 600 Ω studio headphones only. On ordinary headphones it is very loud and can damage them or your hearing. Turn the volume down first." },
+      { "type": "toggle", "label": "Direct Mode", "icon": "ArrowRightBold", "bind": "DirectMode",
+        "description": "Bit-perfect playback: bypasses the SBX processor and every effect" } ] },
+    { "title": "Careful with High gain", "style": "card", "controls": [
+      { "type": "text", "icon": "AlertOutline", "label": "Protect your ears and headphones",
+        "text": "High gain is very loud on ordinary headphones and can damage them. Turn the volume down before switching it on." } ] }
+  ]
+}

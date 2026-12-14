@@ -1,0 +1,36 @@
+{
+  "$schema": "../../../schema/device.schema.json",
+  // Fallback for any Realtek HD Audio codec. Folders whose name starts with "_" are templates:
+  // they match with wildcards, and chip folders (Realtek/ALC1220) can inherit from them with "base".
+  "vendor": "Realtek",
+  "model": "HD Audio",
+  "description": "Generic Realtek HD Audio codec. Uses the ALSA mixer controls the Linux driver exposes; controls a codec doesn't have are greyed out.",
+  "version": "1.0.0",
+  "authors": ["AudioDeck contributors"],
+  "match": [ { "bus": "hda", "vendor": "Realtek", "codec": "ALC*" } ],
+
+  "transports": {
+    "linux": { "type": "alsa" },
+    "windows": { "type": "none", "note": "On Windows, Realtek's driver only exposes these controls to its own app. Use Linux, or Windows Settings › Sound." }
+  },
+
+  // ALSA control names from the Linux snd-hda-codec-realtek driver. Integer controls are 0–100 %.
+  "values": {
+    "MasterVolume":    { "type": "number", "control": "Master Playback Volume" },
+    "MasterOn":        { "type": "bool",   "control": "Master Playback Switch" },
+    "HeadphoneVolume": { "type": "number", "control": "Headphone Playback Volume" },
+    "HeadphoneOn":     { "type": "bool",   "control": "Headphone Playback Switch" },
+    "FrontVolume":     { "type": "number", "control": "Front Playback Volume" },
+    "SurroundVolume":  { "type": "number", "control": "Surround Playback Volume" },
+    "CenterVolume":    { "type": "number", "control": "Center Playback Volume" },
+    "LfeVolume":       { "type": "number", "control": "LFE Playback Volume" },
+    "AutoMute":        { "type": "enum",   "control": "Auto-Mute Mode" },
+    "LoopbackMixing":  { "type": "enum",   "control": "Loopback Mixing" },
+    "CaptureVolume":   { "type": "number", "control": "Capture Volume" },
+    "CaptureOn":       { "type": "bool",   "control": "Capture Switch" },
+    "InputSource":     { "type": "enum",   "control": "Input Source" },
+    "MicBoost":        { "type": "number", "control": "Mic Boost Volume" },
+    "FrontMicBoost":   { "type": "number", "control": "Front Mic Boost Volume" },
+    "RearMicBoost":    { "type": "number", "control": "Rear Mic Boost Volume" }
+  }
+}

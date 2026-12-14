@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "Advanced", "icon": "CogOutline", "subtitle": "Device behaviour.",
+  "sections": [
+    { "style": "card", "controls": [
+      { "type": "toggle", "label": "Auto standby", "icon": "PowerSleep", "bind": "AutoStandby",
+        "description": "The X7 goes to sleep after a while without sound" } ] },
+    { "title": "Not available here", "style": "card", "controls": [
+      { "type": "text", "icon": "InformationOutline", "label": "Volume and recording levels",
+        "text": "Master volume, mute and microphone/line recording levels are standard USB audio controls. Use your system's sound settings for those: Windows Settings › Sound, or your Linux desktop's volume control." } ] }
+  ]
+}

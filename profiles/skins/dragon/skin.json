@@ -1,0 +1,24 @@
+// Black and red gaming skin with sharp corners, a condensed font and sidebar/background art (PNG files in this folder).
+{
+  "$schema": "../../schema/skin.schema.json",
+  "name": "Dragon Red",
+  "theme": "Dark",
+  "cornerRadius": 4,
+  "effectDisplay": "knob",
+  "displayFont": "Bahnschrift SemiBold, Bahnschrift, Segoe UI",
+  "bodyFont": "Bahnschrift, Segoe UI",
+  "images": {
+    "sidebar": "skin:sidebar.png",
+    "background": "skin:background.png"
+  },
+  "backgroundOpacity": 0.5,
+  "colors": {
+    "background": "#0A0A0B", "sidebar": "#0F0F10", "card": "#151517", "cardHover": "#1B1B1E",
+    "stroke": "#2A2A2E", "track": "#2C2C30", "hover": "#1C1C1F", "selected": "#2A0E12",
+    "control": "#1C1C1F", "controlHover": "#26262A",
+    "text": "#F4F4F5", "text2": "#A1A1AA", "text3": "#71717A",
+    "accentA": "#E4002B", "accentB": "#FF3B30", "onAccent": "#FFFFFF",
+    "hero": "#3A0610", "heroEnd": "#151517", "heroStroke": "#5A0A18",
+    "plot": "#0F0F10", "grid": "#222226", "good": "#22C55E", "bad": "#FF4D4D"
+  }
+}

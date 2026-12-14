@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.audiodeck.AudioDeck</id>
+  <name>AudioDeck</name>
+  <summary>One control panel for every sound card</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>AudioDeck replaces the separate control panel every sound card comes with. Volume, speaker setup, plug detection, equalizer and app volumes work for any card, whatever its brand.</p>
+    <ul>
+      <li>Speaker setup from stereo to 7.1, with a test sound and level for each speaker</li>
+      <li>A picture of every socket that shows what is plugged in, when the card can sense it</li>
+      <li>Equalizer, bass and treble for every output; noise gate and rumble filter for microphones</li>
+      <li>Every control the card's driver offers, in plain words</li>
+      <li>The features inside USB devices such as the Sound Blaster X7, from profiles made by the community</li>
+      <li>A guide that teaches AudioDeck a new device, without writing code</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.audiodeck.AudioDeck.desktop</launchable>
+  <content_rating type="oars-1.1" />
+  <requires><display_length compare="ge">900</display_length></requires>
+  <releases>
+    <release version="0.2.0" date="2026-12-14"><description><p>Rewritten in Rust. Volume, speaker setup, sockets, equalizer and app volumes for every card.</p></description></release>
+    <release version="0.1.0" date="2026-12-09"><description><p>First preview.</p></description></release>
+  </releases>
+</component>

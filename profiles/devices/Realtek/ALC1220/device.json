@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../schema/device.schema.json",
+  // Chip-specific profile: inherits everything from Realtek/_template and only states what differs.
+  // Copy this folder for another chip (ALC897, ALC4080, ...), change "model" and "codec",
+  // and add values or panels that only that chip has. Panels missing here come from the base.
+  "base": "Realtek/_template",
+  "vendor": "Realtek",
+  "model": "ALC1220",
+  "description": "Realtek ALC1220 (common on desktop motherboards).",
+  "version": "1.0.0",
+  "authors": ["AudioDeck contributors"],
+  "match": [ { "bus": "hda", "vendor": "Realtek", "codec": "ALC1220" } ]
+}

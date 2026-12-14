@@ -1,0 +1,8 @@
+{
+  "$schema": "../../../../schema/panel.schema.json",
+  "title": "Equalizer", "icon": "Equalizer", "subtitle": "Drag the points to shape the sound, or start from a preset.",
+  "sections": [ { "style": "card", "controls": [
+    { "type": "eq", "label": "Equalizer", "enable": "EqOn", "range": 12, "height": 320,
+      "bands": ["Eq31", "Eq62", "Eq125", "Eq250", "Eq500", "Eq1k", "Eq2k", "Eq4k", "Eq8k", "Eq16k"],
+      "bandLabels": ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"] } ] } ]
+}

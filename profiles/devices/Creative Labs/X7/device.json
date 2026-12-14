@@ -1,0 +1,150 @@
+{
+  "$schema": "../../../schema/device.schema.json",
+  "vendor": "Creative Labs",
+  "model": "Sound Blaster X7",
+  "description": "USB DAC/amp with SBX effects. Control runs over the HID interface (MI_04), so it works with any audio driver, including Microsoft's USB Audio 2.0 driver and Linux snd-usb-audio.",
+  "version": "1.1.0",
+  "authors": ["AudioDeck contributors"],
+  "image": "images/device.png",
+
+  // Colour editions: same USB IDs, so the user picks theirs on the Home page.
+  // Black & Gold is the standard model; the pearl-white Limited Edition came out in 2015.
+  // Red editions: red ring around the silver volume knob and red lettering (seen in Creative product photos).
+  "variants": [
+    { "id": "black-gold", "label": "Black & Gold", "image": "images/device.png",            "colors": ["#1B1C20", "#C9A24A"], "note": "Standard edition" },
+    { "id": "black-red",  "label": "Black & Red",  "image": "images/device-black-red.png",  "colors": ["#1B1C20", "#D0202E"], "note": "Red ring around the volume knob" },
+    { "id": "white-gold", "label": "White & Gold", "image": "images/device-white-gold.png", "colors": ["#ECE9E2", "#C9A24A"], "note": "Pearl white Limited Edition (2015)" },
+    { "id": "white-red",  "label": "White & Red",  "image": "images/device-white-red.png",  "colors": ["#ECE9E2", "#D0202E"], "note": "Red ring around the volume knob" },
+    { "id": "red", "label": "Ruby Red", "image": "images/device-red.png", "colors": ["#A8202A", "#C9A24A"] },
+    { "id": "blue", "label": "Sapphire Blue", "image": "images/device-blue.png", "colors": ["#2B468C", "#C5CAD2"] },
+    { "id": "green", "label": "Emerald Green", "image": "images/device-green.png", "colors": ["#1F5A49", "#C9A24A"] },
+    { "id": "orange", "label": "Burnt Orange", "image": "images/device-orange.png", "colors": ["#C9703C", "#E0935A"] },
+    { "id": "titanium", "label": "Titanium Gold", "image": "images/device-titanium.png", "colors": ["#B9A888", "#CDB57C"] }
+  ],
+  "match": [ { "bus": "usb-hid", "vid": "041E", "pid": "323A", "interface": 4 } ],
+
+  "transports": {
+    "any": { "type": "hid", "reportSize": 64, "reportId": 0, "timeoutMs": 150, "settleMs": 30 }
+  },
+
+  // Mapped from USB captures of Creative's X7 Control Panel, cross-checked with the community
+  // protocol notes of Stamrin/x7 (MIT) and alcatron/mb-x7-control. Floats are big-endian.
+  // DSP modules: 0x96 (150) playback/SBX/EQ/speakers, 0x80 (128) speaker layout,
+  //              0x97 (151) Cinematic, 0x95 (149) CrystalVoice. Get id = set id / 2.
+  "commands": {
+    "dsp-set":     { "send": ["20 00 16 0A D5 02 08 {id*2:u8} 20 {family:u8} {value:f32be}"] },
+    "dsp-get":     { "send": ["26 01 {family:u8} {id:u8}"], "reply": "26 01 00 {family:u8} {id:u8} {value:f32be}" },
+
+    // Feature switches: 23 23 <feature> <0|1>; 23 24 reads them back as a bitmask (SBX bit 0, Scout bit 1, CrystalVoice bit 16)
+    "switch-set":  { "send": ["23 23 {sw:u8} {value:u8}", "23 24"] },
+    "sbx-get":     { "send": ["23 24"], "reply": "23 24 00 {value:bit0}" },
+    "scout-get":   { "send": ["23 24"], "reply": "23 24 00 {value:bit1}" },
+    "cv-get":      { "send": ["23 24"], "reply": "23 24 00 ?? ?? {value:bit0}" },
+
+    // Simple device toggles: 23 <set> <0|1>, read with 23 <set-1>
+    "toggle-set":  { "send": ["23 {cmd:u8} {value:u8}"] },
+    "toggle-get":  { "send": ["23 {cmd-1:u8}"], "reply": "23 {cmd-1:u8} 00 {value:u8}" },
+
+    // Output: 1 = headphones, 0x80000000 = speakers (last layout), 2 = stereo speakers, 4 = multichannel speakers
+    "output-set":  { "send": ["23 4E {value:u32le}", "23 4D"] },
+    "output-get":  { "send": ["23 4D"], "reply": "23 4D 00 {value:u8}" },
+
+    // Device settings (5A family): set 5A <cmd> <len> 00 <payload>, read 5A <cmd> 01 01 -> 5A <cmd> <len> 01 <payload>
+    "model-set":   { "send": ["5A 2A 03 00 {value:u8} 00"] },
+    "model-get":   { "send": ["5A 2A 01 01"], "reply": "5A 2A 03 01 {value:u8}" },
+    "target-set":  { "send": ["5A 2C 05 00 {value:u32le}"] },
+    "target-get":  { "send": ["5A 2C 01 01"], "reply": "5A 2C 05 01 {value:u8}" },
+    "feature-set": { "send": ["5A 39 03 00 {feature:u8} {value:u8}"] },
+    "hpsurround-get": { "send": ["5A 39 01 01"], "reply": "5A 39 05 01 ?? {value:bit2}" },
+    "standby-get": { "send": ["5A 39 01 01"], "reply": "5A 39 05 01 ?? {value:bit3}" }
+  },
+
+  "values": {
+    // ---- Master switches
+    "Sbx":          { "type": "bool", "label": "SBX Pro Studio", "set": "switch-set", "get": "sbx-get",   "args": { "sw": 1 } },
+    "ScoutMode":    { "type": "bool", "label": "Scout Mode",     "set": "switch-set", "get": "scout-get", "args": { "sw": 2 } },
+    "CrystalVoice": { "type": "bool", "label": "CrystalVoice",   "set": "switch-set", "get": "cv-get",    "args": { "sw": 17 } },
+
+    // ---- Output and speakers
+    "Output": { "type": "enum", "set": "output-set", "get": "output-get",
+                "options": { "Headphones": 1, "Speakers": 2147483648 },
+                "readOptions": { "1": "Headphones", "2": "Speakers", "4": "Speakers" } },
+    "SpeakerMode":   { "type": "number", "label": "Speaker mode (2 stereo, 4 multichannel)", "set": "output-set", "get": "output-get" },
+    "SpeakerLayout": { "type": "number", "label": "Speaker layout (1 + sub + 2×centre + 4×rear)", "set": "dsp-set", "get": "dsp-get", "args": { "family": 128, "id": 4 } },
+    "SpeakerModel":  { "type": "enum", "set": "model-set", "get": "model-get", "options": { "Other Speakers": 0, "E-MU XM7": 1 } },
+    "OutputTarget":  { "type": "enum", "set": "target-set", "get": "target-get", "options": { "Line Out": 1, "Amplifier Out": 2, "Line + Amplifier": 3 } },
+
+    "DirectMode":      { "type": "bool", "label": "Direct Mode",                 "set": "toggle-set", "get": "toggle-get", "args": { "cmd": 67 } },
+    "DirectModeSpdif": { "type": "bool", "label": "Direct Mode (SPDIF-In)",      "set": "toggle-set", "get": "toggle-get", "args": { "cmd": 75 } },
+    "HighPower":       { "type": "bool", "label": "High Power Amplification",    "set": "toggle-set", "get": "toggle-get", "args": { "cmd": 89 } },
+    "HeadphoneHighGain": { "type": "bool", "label": "Headphone gain: High (600 Ω)", "set": "toggle-set", "get": "toggle-get", "args": { "cmd": 69 } },
+    "HeadphoneSurroundLineOut": { "type": "bool", "label": "Headphone Surround for Line/Optical Out", "set": "feature-set", "get": "hpsurround-get", "args": { "feature": 10 } },
+    "AutoStandby":     { "type": "bool", "label": "Auto standby", "set": "feature-set", "get": "standby-get", "args": { "feature": 11 } },
+
+    // ---- Bass management (speakers)
+    "BassRedirection":  { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 21 } },
+    "SpeakerCrossover": { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 22 } },
+    "SubwooferGainOn":  { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 30 } },
+    "CenterAboveScreen":{ "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 32 } },
+
+    // ---- Calibration: channel levels (dB, -20..+20) and polarity (1 = inverted)
+    "LevelFL":  { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 33 } },
+    "LevelFR":  { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 34 } },
+    "LevelC":   { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 35 } },
+    "LevelSub": { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 36 } },
+    "LevelRL":  { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 37 } },
+    "LevelRR":  { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 38 } },
+    "PolarityFL":  { "type": "bool", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 41 } },
+    "PolarityFR":  { "type": "bool", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 42 } },
+    "PolarityC":   { "type": "bool", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 43 } },
+    "PolaritySub": { "type": "bool", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 44 } },
+    "PolarityRL":  { "type": "bool", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 45 } },
+    "PolarityRR":  { "type": "bool", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 46 } },
+
+    // ---- SBX Pro Studio (module 0x96)
+    "SurroundOn":       { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 0 } },
+    "SurroundLevel":    { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 1 } },
+    "DialogPlusOn":     { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 2 } },
+    "DialogPlusLevel":  { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 3 } },
+    "SmartVolumeOn":    { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 4 } },
+    "SmartVolumeLevel": { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 5 } },
+    "SmartVolumeMode":  { "type": "enum",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 6 }, "options": { "Normal": 0, "Loud": 1, "Night": 2 } },
+    "CrystalizerOn":    { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 7 } },
+    "CrystalizerLevel": { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 8 } },
+    "BassOn":           { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 24 } },
+    "BassLevel":        { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 25 } },
+    "BassCrossover":    { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 23 } },
+
+    // ---- Equalizer (module 0x96): bands -12..+12 dB. EqPreamp (-6..+6 dB) exists in the DSP but Creative's app never shows it, so no panel uses it.
+    "EqOn":     { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 9 } },
+    "EqPreamp": { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 10 } },
+    "Eq31":     { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 11 } },
+    "Eq62":     { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 12 } },
+    "Eq125":    { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 13 } },
+    "Eq250":    { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 14 } },
+    "Eq500":    { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 15 } },
+    "Eq1k":     { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 16 } },
+    "Eq2k":     { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 17 } },
+    "Eq4k":     { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 18 } },
+    "Eq8k":     { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 19 } },
+    "Eq16k":    { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 150, "id": 20 } },
+
+    // ---- Cinematic (module 0x97): Dolby dynamic range
+    "CinematicDrc": { "type": "enum", "set": "dsp-set", "get": "dsp-get", "args": { "family": 151, "id": 2 }, "options": { "Full": 1, "Normal": 2, "Night": 3 } },
+
+    // ---- CrystalVoice (module 0x95)
+    "CvEchoCancel":    { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 149, "id": 0 } },
+    "CvNoiseReduction":{ "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 149, "id": 4 } },
+    "CvFocus":         { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 149, "id": 6 } },
+    "CvFocusAngle":    { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 149, "id": 8 } },
+    "CvFx":            { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 149, "id": 10 } },
+    "CvMicEq":         { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 149, "id": 19 } },
+    "CvSmartVolume":   { "type": "bool",   "set": "dsp-set", "get": "dsp-get", "args": { "family": 149, "id": 44 } },
+    "CvSmartVolumeLevel": { "type": "number", "set": "dsp-set", "get": "dsp-get", "args": { "family": 149, "id": 45 } }
+  },
+
+  "setup": {
+    "linux": "AudioDeck needs read/write access to the X7's HID interface. Install the udev rule below on your system (not inside the Flatpak), then unplug and replug the X7.",
+    "udevRule": "SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"041e\", ATTRS{idProduct}==\"323a\", TAG+=\"uaccess\""
+  }
+}

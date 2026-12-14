@@ -1,0 +1,272 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://audiodeck.invalid/schema/panel.schema.json",
+  "title": "AudioDeck panel (panels/<id>.json)",
+  "description": "One page of the app: a title and sections of controls bound to device values.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "title"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "description": "Defaults to the file name."
+    },
+    "title": {
+      "type": "string"
+    },
+    "icon": {
+      "$ref": "#/definitions/icon"
+    },
+    "subtitle": {
+      "type": "string"
+    },
+    "image": {
+      "type": "string",
+      "description": "Banner image at the top, relative to the profile folder."
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/section"
+      }
+    }
+  },
+  "definitions": {
+    "icon": {
+      "type": "string",
+      "description": "Material Design icon name, e.g. \"Equalizer\", \"Headphones\", \"Microphone\" (see pictogrammers.com/library/mdi, written in PascalCase)."
+    },
+    "binding": {
+      "type": "string",
+      "description": "Name of a value in device.json \"values\"."
+    },
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "overline": {
+          "type": "string",
+          "description": "Small text above the title (hero style)."
+        },
+        "description": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/definitions/icon"
+        },
+        "image": {
+          "type": "string"
+        },
+        "style": {
+          "enum": [
+            "card",
+            "hero",
+            "plain"
+          ],
+          "default": "card"
+        },
+        "controls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/control"
+          }
+        }
+      }
+    },
+    "option": {
+      "type": "object",
+      "required": [
+        "label"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/definitions/icon"
+        },
+        "image": {
+          "type": "string"
+        },
+        "value": {
+          "description": "Number for number values, text for enum values. Defaults to the label."
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "toggle",
+            "effect",
+            "slider",
+            "segmented",
+            "choice",
+            "eq",
+            "tiles",
+            "device",
+            "text",
+            "image",
+            "button",
+            "speakers"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/definitions/icon"
+        },
+        "image": {
+          "type": "string"
+        },
+        "bind": {
+          "$ref": "#/definitions/binding"
+        },
+        "toggle": {
+          "$ref": "#/definitions/binding",
+          "description": "effect/tiles: on-off value."
+        },
+        "level": {
+          "$ref": "#/definitions/binding",
+          "description": "effect: level value."
+        },
+        "display": {
+          "enum": [
+            "auto",
+            "slider",
+            "knob"
+          ],
+          "description": "effect: auto follows the skin."
+        },
+        "unit": {
+          "type": "string",
+          "description": "slider: shown after the number, e.g. dB, %, cm."
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number"
+        },
+        "scale": {
+          "type": "number",
+          "description": "device value = UI value × scale. Effects default to 0.01 (UI 0–100 % ↔ device 0–1)."
+        },
+        "height": {
+          "type": "number"
+        },
+        "panel": {
+          "type": "string",
+          "description": "button/tiles: panel to open."
+        },
+        "action": {
+          "enum": [
+            "refresh",
+            "reload-ui",
+            "open-profiles"
+          ],
+          "description": "button: app action."
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/option"
+          }
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/control"
+          },
+          "description": "tiles: tiles. effect/device: extra controls underneath."
+        },
+        "bands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/binding"
+          },
+          "description": "eq: one value per band."
+        },
+        "bandLabels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "enable": {
+          "$ref": "#/definitions/binding",
+          "description": "eq: on-off value."
+        },
+        "preamp": {
+          "$ref": "#/definitions/binding",
+          "description": "eq: pre-amp value."
+        },
+        "range": {
+          "type": "number",
+          "description": "eq: ± dB of the bands."
+        },
+        "preampRange": {
+          "type": "number",
+          "description": "eq: ± dB of the pre-amp."
+        },
+        "mode": {
+          "type": "string",
+          "description": "speakers: value that receives the speaker mode (2 stereo, 4 multichannel) before the layout"
+        },
+        "output": {
+          "type": "string",
+          "description": "speakers: the output enum value; the layout only switches mode when it is 'Speakers'"
+        },
+        "levels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "speakers: per-channel level values, keys FL FR C Sub RL RR"
+        },
+        "polarity": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "speakers: per-channel polarity values, keys FL FR C Sub RL RR"
+        },
+        "confirm": {
+          "type": "string",
+          "description": "toggle: message shown for confirmation before switching on (hardware/hearing safety)"
+        },
+        "surround": {
+          "type": "string",
+          "description": "speakers: value key of the surround effect switch; on headphones, virtual speakers are drawn while it is on"
+        }
+      }
+    }
+  }
+}
