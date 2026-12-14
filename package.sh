@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds everything people download, into dist/:  ./package.sh [flatpak] [windows]
+# Builds everything people download, into dist/:  ./package.sh [flatpak] [store] [zip]
 set -euo pipefail
 cd "$(dirname "$0")"
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -9,7 +9,7 @@ export CARGO_TARGET_DIR="$T"
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build ${RUSTFLAGS:-}" CFLAGS="-ffile-prefix-map=$HOME=/build ${CFLAGS:-}"
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p dist
-[ $# -gt 0 ] || set -- flatpak windows
+[ $# -gt 0 ] || set -- flatpak store
 
 extras() { # licences and guides for a download folder
   mkdir -p "$1"; sed '/^| !\[/d; /^| | |$/d; /^|---|---|$/d' README.md > "$1/README.md"; cp assets/fonts/Inter-LICENSE.txt assets/fonts/MDI-LICENSE.txt "$1/"
@@ -24,16 +24,25 @@ flatpak() {
   rm -rf "$c/flatpak-app"
 }
 
-windows() {
+exe() { # AudioDeck.exe with its profiles and licences, in $1
   # crt-static: the program must not need libunwind.dll, which Windows doesn't have
   RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static" ./build.sh build --release --target x86_64-pc-windows-gnullvm
-  ! grep -qa 'libunwind\.dll' "$T/x86_64-pc-windows-gnullvm/release/audiodeck.exe" || { echo "error: AudioDeck.exe needs libunwind.dll" >&2; exit 1; }
-  local d="$W/AudioDeck"
-  mkdir "$d"; cp "$T/x86_64-pc-windows-gnullvm/release/audiodeck.exe" "$d/AudioDeck.exe"; cp -r profiles "$d/"; extras "$d"
+  local x="$T/x86_64-pc-windows-gnullvm/release/audiodeck.exe"
+  ! grep -qa 'libunwind\.dll' "$x" || { echo "error: AudioDeck.exe needs libunwind.dll" >&2; exit 1; }
+  ! grep -qa "$HOME/" "$x" || { echo "error: AudioDeck.exe contains this PC's folder names" >&2; exit 1; }
+  mkdir -p "$1"; cp "$x" "$1/AudioDeck.exe"; cp -r profiles "$1/"; extras "$1"
+}
+
+store() { # the package for the Microsoft Store
+  exe "$W/store"; rm "$W/store/README.md"
+  python3 packaging/windows/msix.py pack "$W/store" "$V" "dist/AudioDeck-$V-store.msix"
+}
+
+zip() { # the plain program, to try without the Store
+  exe "$W/zip/AudioDeck"
   rm -f "dist/AudioDeck-$V-windows-x64.zip"
-  (cd "$W" && python3 -m zipfile -c out.zip AudioDeck) && mv "$W/out.zip" "dist/AudioDeck-$V-windows-x64.zip"
+  (cd "$W/zip" && python3 -m zipfile -c out.zip AudioDeck) && mv "$W/zip/out.zip" "dist/AudioDeck-$V-windows-x64.zip"
 }
 
 for x in "$@"; do "$x"; done
-! grep -rqa "$HOME/" "$T"/x86_64-pc-windows-gnullvm/release/audiodeck.exe 2>/dev/null || { echo "error: a program contains this PC's folder names" >&2; exit 1; }
 (cd dist && sha256sum -- *"$V"* > SHA256SUMS && ls -lh)

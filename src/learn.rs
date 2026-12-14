@@ -165,7 +165,7 @@ mod recorder {
     impl Recorder {
         pub fn start(vid: &str, pid: &str) -> Result<Recorder, String> {
             use std::os::windows::process::CommandExt;
-            let dir = std::env::temp_dir().join(format!("AudioDeck-recording-{}", std::process::id()));
+            let dir = crate::profile::shared_temp().join(format!("AudioDeck-recording-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let q = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");

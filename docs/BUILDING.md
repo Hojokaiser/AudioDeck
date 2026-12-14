@@ -15,12 +15,13 @@ cargo run -- --help        # command-line tools
 ```sh
 ./package.sh               # everything, into dist/
 ./package.sh flatpak       # AudioDeck-….flatpak
-./package.sh windows       # .zip with AudioDeck.exe
+./package.sh store         # the package for the Microsoft Store
+./package.sh zip           # .zip with AudioDeck.exe, to try without the Store
 ```
 
 The Windows program is built on Linux with the `x86_64-pc-windows-gnullvm` target and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw). On a Windows PC, `cargo build --release` with Visual Studio's build tools should work too; keep the `profiles` folder next to the program.
 
-Linux is delivered as a Flatpak: see [packaging/flatpak](../packaging/flatpak/README.md).
+Linux is delivered as a Flatpak: see [packaging/flatpak](../packaging/flatpak/README.md). Windows is delivered through the Microsoft Store: see [packaging/windows](../packaging/windows/README.md).
 
 ## Where things are
 

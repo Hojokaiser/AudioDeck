@@ -22,7 +22,7 @@ Some USB devices have features that only their maker's app could change. Profile
 
 ## Install
 
-**Linux:** `flatpak install --user ./AudioDeck-0.2.0.flatpak`, then start AudioDeck from your apps. The equalizer is included; it needs PipeWire, which current distributions have.
+**Linux:** `flatpak install --user ./AudioDeck-0.2.1.flatpak`, then start AudioDeck from your apps. The equalizer is included; it needs PipeWire, which current distributions have.
 
 **Windows 10 and 11:** unpack the `.zip` and start `AudioDeck.exe`. Windows may warn that it doesn't know the program, because it isn't signed. The equalizer needs the free [Equalizer APO](https://sourceforge.net/projects/equalizerapo/); AudioDeck tells you when it is missing.
 

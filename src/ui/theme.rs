@@ -122,7 +122,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 /// Pictures from profile folders, loaded once and again when the file changes.
 #[derive(Default)]
-pub struct Images { cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<TextureHandle>)> }
+pub struct Images { cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<TextureHandle>)>, built_in: HashMap<String, TextureHandle> }
 
 impl Images {
     pub fn get(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
@@ -137,6 +137,16 @@ impl Images {
         let t = load();
         self.cache.insert(path.into(), (std::fs::metadata(path).and_then(|m| m.modified()).ok(), t.clone()));
         t
+    }
+    /// A picture that is part of the program, changed by `edit` once.
+    pub fn built_in(&mut self, ctx: &egui::Context, key: &str, file: &[u8], edit: impl FnOnce(&mut image::RgbaImage)) -> Option<TextureHandle> {
+        if let Some(t) = self.built_in.get(key) { return Some(t.clone()); }
+        let mut img = image::load_from_memory(file).ok()?.to_rgba8();
+        edit(&mut img);
+        let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+        let t = ctx.load_texture(key, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts);
+        self.built_in.insert(key.into(), t.clone());
+        Some(t)
     }
     pub fn forget_changed(&mut self) { self.cache.retain(|p, (m, _)| std::fs::metadata(p).and_then(|x| x.modified()).ok() == *m); }
 }

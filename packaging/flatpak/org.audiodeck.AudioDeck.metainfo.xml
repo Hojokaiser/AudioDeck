@@ -20,6 +20,7 @@
   <content_rating type="oars-1.1" />
   <requires><display_length compare="ge">900</display_length></requires>
   <releases>
+    <release version="0.2.1" date="2026-12-14"><description><p>New headphone and headset pictures.</p></description></release>
     <release version="0.2.0" date="2026-12-14"><description><p>Rewritten in Rust. Volume, speaker setup, sockets, equalizer and app volumes for every card.</p></description></release>
     <release version="0.1.0" date="2026-12-09"><description><p>First preview.</p></description></release>
   </releases>

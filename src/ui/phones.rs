@@ -1,5 +1,5 @@
-//! Drawings of what the listener wears: open over-ear headphones, a closed headset with a microphone arm, or earbuds.
-//! Drawn in code so one picture suits every brand, follows the theme and stays sharp at any size.
+//! Pictures of what the listener wears: over-ear headphones, a headset with a microphone arm, or earbuds (drawn in code).
+//! They carry no brand, and their trim follows the edition of the device.
 
 use super::theme::{Images, Palette, semi};
 use eframe::egui::epaint::{PathShape, PathStroke};
@@ -37,12 +37,11 @@ const DARK: Stops = &[(0x3A3D44, 0.0), (0x121315, 1.0)];
 const SUEDE: Stops = &[(0x2A2B30, 0.0), (0x17181B, 1.0)];
 
 /// Painter with its own coordinates: origin, scale and tilt.
-/// `m` is -1 for the mirrored half.
-struct Art<'a> { q: &'a Painter, o: Pos2, k: f32, turn: emath::Rot2, m: f32 }
+struct Art<'a> { q: &'a Painter, o: Pos2, k: f32, turn: emath::Rot2 }
 impl Art<'_> {
-    fn at(&self, x: f32, y: f32) -> Pos2 { let v = self.turn * vec2(x, y) * self.k; self.o + vec2(v.x * self.m, v.y) }
+    fn at(&self, x: f32, y: f32) -> Pos2 { self.o + self.turn * vec2(x, y) * self.k }
     /// The same drawing area, moved and tilted.
-    fn tilted(&self, x: f32, y: f32, angle: f32) -> Art<'_> { Art { q: self.q, o: self.at(x, y), k: self.k, turn: emath::Rot2::from_angle(angle), m: self.m } }
+    fn tilted(&self, x: f32, y: f32, angle: f32) -> Art<'_> { Art { q: self.q, o: self.at(x, y), k: self.k, turn: emath::Rot2::from_angle(angle) } }
     /// Filled ellipse; the colour is chosen from the position inside its box (0–1 each way). Soft edge.
     fn ell(&self, x: f32, y: f32, rx: f32, ry: f32, f: impl Fn(f32, f32) -> Color32) {
         const N: u32 = 72;
@@ -103,90 +102,26 @@ impl Art<'_> {
     }
 }
 
-/// Front view of closed over-ear headphones, on a 800 × 800 sheet with the middle at 0, 0.
-/// Dark leather, steel clips and forks; the lines on the band, the cup ring and the rim take the trim colour.
-fn over_ear(a: &Art, trim: Color32, headset: bool) {
-    const LEATHER: Stops = &[(0x4A4F5C, 0.0), (0x2B2E39, 0.22), (0x22252E, 0.6), (0x14161C, 1.0)];
-    const STEEL: Stops = &[(0x8B909A, 0.0), (0xF1F3F6, 0.35), (0xB4B9C2, 0.6), (0x747A85, 1.0)];
-    a.glow(0.0, 312.0, 250.0, 24.0, Color32::from_black_alpha(95));
-
-    // ---- headband: a bent strip; `f` runs from its outer edge (0) to its inner edge (1), `t` from the left end to the right
-    let arc = |f: f32, t: f32| { let (s, co) = (t * std::f32::consts::PI).sin_cos(); a.at(-co * (255.0 - 48.0 * f), -35.0 - s * (260.0 - 62.0 * f)) };
-    let strip = |t0: f32, t1: f32, f0: f32, f1: f32, bulge: f32, col: &dyn Fn(f32, f32) -> Color32| {
-        let (nt, nf) = (60u32, 12u32);
-        let mut m = Mesh::default();
-        for i in 0..=nt { let u = i as f32 / nt as f32; for j in 0..=nf {
-            let v = j as f32 / nf as f32;
-            let f1 = f1 + bulge * (u * std::f32::consts::PI).sin().max(0.0).sqrt();
-            m.colored_vertex(arc(f0 + (f1 - f0) * v, t0 + (t1 - t0) * u), col(u, v));
-            if i > 0 && j > 0 { let n = nf + 1; let k = i * n + j; m.add_triangle(k, k - 1, k - n); m.add_triangle(k - 1, k - n - 1, k - n); }
-        } }
-        a.q.add(Shape::mesh(m));
-        // soft edges
-        for f in [f0, f1] { let e: Vec<_> = (0..=nt).map(|i| { let u = i as f32 / nt as f32; arc(f + if f == f1 { bulge * (u * std::f32::consts::PI).sin().max(0.0).sqrt() } else { 0.0 }, t0 + (t1 - t0) * u) }).collect(); a.q.add(Shape::line(e, Stroke::new(1.2, col(0.5, if f == f0 { 0.0 } else { 1.0 })))); }
+/// The over-ear pictures: with a microphone arm (headset) or without, in gold and in red.
+/// Any other trim colour is painted over the red one.
+fn picture(ctx: &Context, images: &mut Images, headset: bool, trim: Color32) -> Option<TextureHandle> {
+    let red = trim.r() as i32 - trim.g().max(trim.b()) as i32 > 110;
+    let gold = !red && near(trim, GOLD);
+    let file: &[u8] = match (headset, gold) {
+        (true, true) => include_bytes!("../../assets/phones/headset-gold.webp"), (true, false) => include_bytes!("../../assets/phones/headset-red.webp"),
+        (false, true) => include_bytes!("../../assets/phones/over-ear-gold.webp"), (false, false) => include_bytes!("../../assets/phones/over-ear-red.webp"),
     };
-    let line = |t0: f32, t1: f32, f: f32, w: f32, col: Color32| { a.q.add(Shape::line((0..=60).map(|i| arc(f, t0 + (t1 - t0) * i as f32 / 60.0)).collect(), Stroke::new(w * a.k, col))); };
-    strip(0.0, 1.0, 0.0, 1.0, 0.0, &|_, v| greys(LEATHER, v));
-    // padding under the middle
-    strip(0.255, 0.745, 0.30, 1.0, 0.22, &|u, v| mix(greys(&[(0x2B2E39, 0.0), (0x363A47, 0.35), (0x1A1C23, 1.0)], v), Color32::BLACK, 0.18 * ((u - 0.5).abs() * 2.0).powi(3)));
-    let bright = mix(trim, Color32::WHITE, 0.35);
-    line(0.0, 1.0, 0.13, 3.0, shade(trim, 0.8));
-    for (t0, t1) in [(0.0, 0.195), (0.268, 0.732), (0.805, 1.0)] { line(t0, t1, 0.34, 5.0, trim); line(t0 + 0.02, t1 - 0.02, 0.33, 1.6, bright); }
-    for t in [0.205, 0.735] {
-        strip(t, t + 0.06, -0.03, 1.06, 0.0, &|u, v| mix(greys(STEEL, u), c(0x6B717C), (v - 0.5).abs() * 0.7));
-    }
-
-    for s in [1.0, -1.0] {
-        let h = Art { q: a.q, o: a.o, k: a.k, turn: a.turn, m: s };
-        let lerp = |x: f32, y: f32, t: f32| x + (y - x) * t;
-        // ear pad: from the ring towards the head
-        const N: usize = 22;
-        for i in (0..=N).rev() {
-            let t = i as f32 / N as f32;
-            let k = h.tilted(lerp(-152.0, -98.0, t), lerp(148.0, 137.0, t), -0.27);
-            let edge = 1.0 - 0.10 * t.powi(4);
-            let light = if i == N { 0.75 } else { 0.8 + 0.45 * (t * std::f32::consts::PI).sin() };
-            k.ell(0.0, 0.0, lerp(58.0, 64.0, t) * edge, lerp(146.0, 152.0, t) * edge, |_, v| shade(greys(&[(0x3C404C, 0.0), (0x262933, 0.35), (0x15171D, 1.0)], v), light));
-        }
-        // trim ring where pad and shell meet
-        let ring = h.tilted(-156.0, 149.0, -0.27);
-        ring.ell(0.0, 0.0, 61.0, 147.0, |_, v| ramp(&[(shade(trim, 0.75), 0.0), (trim, 0.25), (mix(trim, Color32::WHITE, 0.5), 0.45), (trim, 0.62), (shade(trim, 0.6), 1.0)], v));
-        // shell: narrows towards the outer plate
-        for i in 0..=N {
-            let t = i as f32 / N as f32;
-            let k = h.tilted(lerp(-164.0, -210.0, t), lerp(151.0, 177.0, t), lerp(-0.27, -0.37, t));
-            let light = 0.8 + 0.35 * t;
-            k.ell(0.0, 0.0, lerp(58.0, 47.0, t), lerp(144.0, 108.0, t), |_, v| shade(greys(&[(0x3A3E4A, 0.0), (0x22252E, 0.4), (0x121419, 1.0)], v), light));
-        }
-        // steel fork: down from the rod and around the shell
-        let mut fork: Vec<Pos2> = (0..8).map(|i| h.at(-232.0, -8.0 + i as f32 * 6.0)).collect();
-        fork.extend(h.curve([(-232.0, 40.0), (-230.0, 96.0), (-172.0, 66.0), (-160.0, 168.0)]));
-        h.tube(fork.clone(), 27.0, |_| c(0x737985));
-        h.tube(fork.clone(), 23.0, |t| greys(&[(0xA4AAB4, 0.0), (0xDCE0E6, 0.5), (0x9298A3, 1.0)], t));
-        h.tube(fork[2..fork.len() - 3].iter().map(|p| *p - vec2(3.0 * s, 0.0) * h.k).collect(), 6.0, |_| Color32::from_white_alpha(70));
-        h.slab(-257.0, -42.0, 51.0, 32.0, 9.0, |u, _| greys(LEATHER, u));
-        // outer plate: dark lip, trim rim, brushed steel
-        let d = h.tilted(-214.0, 179.0, -0.37);
-        d.flat(0.0, 0.0, 49.0, 108.0, c(0x15171C));
-        d.ell(-2.0, 0.0, 44.0, 102.0, |u, v| metal(trim, (u + v) / 2.0));
-        d.flat(-3.0, 0.0, 35.5, 91.0, shade(trim, 0.4));
-        d.ell(-3.0, 0.0, 33.5, 88.0, |u, v| { let t = (v - 0.5).atan2(u - 0.5) / std::f32::consts::TAU + 0.5; mix(c(0x8F95A0), c(0xF7F8FA), 0.5 + 0.5 * (t * 4.0 * std::f32::consts::TAU + 0.8).sin()) });
-        d.glow(-10.0, -34.0, 20.0, 40.0, Color32::from_white_alpha(90));
-    }
-
-    if headset {
-        // microphone arm from the left cup towards the mouth
-        let (x, y) = (-196.0, 238.0);
-        let arm = a.curve([(x, y), (x + 10.0, y + 88.0), (x + 90.0, y + 112.0), (x + 168.0, y + 92.0)]);
-        a.tube(arm.clone(), 15.0, |t| greys(&[(0x4A4E57, 0.0), (0x1B1C20, 1.0)], t));
-        a.tube(arm, 3.0, |_| Color32::from_white_alpha(45));
-        a.ell(x, y, 20.0, 22.0, |_, v| greys(DARK, v));
-        a.outline(x, y, 13.0, 15.0, 3.0, trim);
-        let tip = a.tilted(x + 184.0, y + 86.0, -0.3);
-        tip.ell(0.0, 0.0, 36.0, 22.0, |_, v| greys(&[(0x4A4E57, 0.0), (0x15161A, 1.0)], v));
-        for i in 0..6 { for j in 0..3 { a.q.circle_filled(tip.at(-20.0 + i as f32 * 8.0, -8.0 + j as f32 * 8.0), 1.9 * a.k, Color32::from_white_alpha(50)); } }
-        tip.outline(0.0, 0.0, 36.0, 22.0, 2.6, trim.gamma_multiply(0.8));
-    }
+    let key = if red { "red".into() } else if gold { "gold".into() } else { trim.to_hex() };
+    images.built_in(ctx, &format!("phones {headset} {key}"), file, |px| if !red && !gold { for q in px.pixels_mut() { repaint(&mut q.0, trim); } })
+}
+fn near(a: Color32, b: Color32) -> bool { (0..3).all(|i| a[i].abs_diff(b[i]) < 12) }
+/// Red becomes `trim`, as bright as it was; greys and the bluish leather stay.
+fn repaint(q: &mut [u8; 4], trim: Color32) {
+    let (r, other) = (q[0] as f32, q[1].max(q[2]) as f32);
+    if r <= other { return; }
+    let t = ((r - other) / r / 0.5).min(1.0);
+    let shine = (other / r - 0.2).max(0.0); // pale red is a highlight
+    for i in 0..3 { let to = (trim[i] as f32 * r / 215.0).min(255.0); q[i] = (q[i] as f32 * (1.0 - t) + (to + (255.0 - to) * shine) * t) as u8; }
 }
 
 fn in_ear(a: &Art, trim: Color32) {
@@ -224,33 +159,52 @@ pub fn show(ui: &mut Ui, p: &Palette, images: &mut Images, width: f32, kind: Pho
     let (rect, r) = ui.allocate_exact_size(vec2(width, 360.0), Sense::click());
     let q = ui.painter_at(rect);
     let mid = rect.center() - vec2(0.0, 4.0);
-    let field = Art { q: &q, o: mid, k: (rect.width() * 0.9).min(rect.height() * 0.92), turn: emath::Rot2::IDENTITY, m: 1.0 };
+    let field = Art { q: &q, o: mid, k: (rect.width() * 0.9).min(rect.height() * 0.92), turn: emath::Rot2::IDENTITY };
     field.glow(0.0, 0.0, 0.42, 0.36, p.a.gamma_multiply(0.4));
     for i in 1..=3 { q.add(epaint::EllipseShape::stroke(mid, vec2(0.16, 0.135) * field.k * i as f32, Stroke::new(if i == 3 { 1.6 } else { 1.0 }, p.a.gamma_multiply(0.4 - i as f32 * 0.1)))); }
-    if surround { for (x, y) in [(-0.38, -0.26), (0.38, -0.26), (0.0, -0.40), (-0.42, 0.24), (0.42, 0.24)] {
+    if surround { for (x, y) in [(-0.38, -0.26), (0.38, -0.26), (0.0, -0.16), (-0.42, 0.24), (0.42, 0.24)] {
         let (at, st) = (field.at(x, y), Stroke::new(1.3, p.a.gamma_multiply(0.5)));
         let b = Rect::from_center_size(at, vec2(24.0, 32.0));
         q.rect_filled(b, 6.0, p.a.gamma_multiply(0.07));
         q.extend(Shape::dashed_line(&[b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom(), b.left_top()], st, 4.0, 4.0));
         q.circle_stroke(at + vec2(0.0, 4.0), 5.5, st);
     } }
-    if let Some(side) = playing { for i in 1..=3 { q.circle_stroke(mid + vec2(if side == 0 { -70.0 } else { 70.0 }, 40.0), 62.0 + 16.0 * i as f32, Stroke::new(2.0, p.a.gamma_multiply(0.75 - i as f32 * 0.2))); } }
-    if let Some(t) = own.and_then(|f| images.get(ui.ctx(), f)) {
+    if let Some(side) = playing { for i in 1..=3 { q.circle_stroke(mid + vec2(if side == 0 { -68.0 } else { 68.0 }, 56.0), 62.0 + 16.0 * i as f32, Stroke::new(2.0, p.a.gamma_multiply(0.75 - i as f32 * 0.2))); } }
+    let mine = own.and_then(|f| images.get(ui.ctx(), f));
+    let label = |x: f32, y: f32| for (t, s) in [("L", -1.0), ("R", 1.0)] { q.text(mid + vec2(s * x, y), Align2::CENTER_CENTER, t, semi(12.0), p.text3); };
+    if let Some(t) = mine.clone().or_else(|| if kind == Phones::InEar { None } else { picture(ui.ctx(), images, kind == Phones::Headset, trim) }) {
         let s = t.resolution_vec2();
         let k = (rect.width() * 0.62 / s.x).min((rect.height() - 40.0) / s.y);
         field.glow(0.0, (s.y * k / 2.0 + 6.0) / field.k, s.x * k * 0.45 / field.k, 10.0 / field.k, Color32::from_black_alpha(80));
         q.image(t.id(), Rect::from_center_size(mid + vec2(0.0, 4.0), s * k), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        if mine.is_none() { label(s.x * k / 2.0 + 16.0, 134.0); }
     } else {
-        let a = Art { q: &q, o: mid + vec2(0.0, 4.0), k: (rect.width() / 330.0).min(1.0), turn: emath::Rot2::IDENTITY, m: 1.0 };
-        let big = Art { q: &q, o: mid + vec2(0.0, 4.0), k: (rect.width() / 640.0).min(0.48), turn: emath::Rot2::IDENTITY, m: 1.0 };
-        match kind { Phones::InEar => in_ear(&a, trim), k => over_ear(&big, trim, k == Phones::Headset) }
-        for (t, s) in [("L", -1.0), ("R", 1.0)] {
-            let at = if kind == Phones::InEar { a.at(s * 64.0, 116.0) } else { big.at(s * 290.0, 265.0) };
-            q.text(at, Align2::CENTER_CENTER, t, semi(12.0), p.text3);
-        }
+        let a = Art { q: &q, o: mid + vec2(0.0, 4.0), k: (rect.width() / 330.0).min(1.0), turn: emath::Rot2::IDENTITY };
+        in_ear(&a, trim);
+        label(64.0 * a.k, 120.0);
     }
     let hit = r.interact_pointer_pos().or(r.hover_pos()).filter(|m| m.distance(mid) < 190.0).map(|m| (m.x > mid.x) as usize);
     let clicked = r.clicked();
     if hit.is_some() { r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text_at_pointer("Click a side to test it"); }
     hit.filter(|_| clicked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_trim_changes_colour() {
+        let blue = Color32::from_rgb(40, 90, 220);
+        let paint = |mut q: [u8; 4]| { repaint(&mut q, blue); q };
+        assert_eq!(paint([40, 46, 58, 255]), [40, 46, 58, 255]); // leather
+        assert_eq!(paint([200, 200, 200, 255]), [200, 200, 200, 255]); // steel
+        let [r, g, b, a] = paint([215, 30, 40, 128]);
+        assert!(b > 200 && r < 60 && g < 110 && a == 128);
+    }
+    #[test]
+    fn pictures_open() {
+        for f in [&include_bytes!("../../assets/phones/headset-gold.webp")[..], include_bytes!("../../assets/phones/headset-red.webp"), include_bytes!("../../assets/phones/over-ear-gold.webp"), include_bytes!("../../assets/phones/over-ear-red.webp")] {
+            assert!(image::load_from_memory(f).unwrap().to_rgba8().get_pixel(0, 0)[3] == 0);
+        }
+    }
 }

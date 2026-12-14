@@ -205,13 +205,28 @@ pub fn parse_profile(text: &str) -> Result<Profile, String> {
 
 // ------------------------------------------------------------------ library
 
+/// The folder Windows gives an app from the Microsoft Store; None for the plain program.
+/// Anything a Store app writes elsewhere in AppData lands in a private copy that Explorer and other programs don't see.
+#[cfg(windows)]
+fn store_dir() -> Option<PathBuf> {
+    use windows::{core::PWSTR, Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName};
+    let (mut name, mut n) = ([0u16; 128], 128u32);
+    let r = unsafe { GetCurrentPackageFamilyName(&mut n, Some(PWSTR(name.as_mut_ptr()))) };
+    if r.0 != 0 || n < 2 { return None; }
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Packages").join(String::from_utf16_lossy(&name[..n as usize - 1])))
+}
 pub fn data_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(d) = store_dir() { return d.join("LocalState"); }
     let base = if cfg!(windows) { std::env::var_os("LOCALAPPDATA").map(PathBuf::from) } else {
         std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()).map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
     };
     base.unwrap_or_else(std::env::temp_dir).join("AudioDeck")
 }
+/// For files that other programs read or write too.
+#[cfg(windows)]
+pub fn shared_temp() -> PathBuf { store_dir().map_or_else(std::env::temp_dir, |d| d.join("TempState")) }
 pub fn user_root() -> PathBuf { data_dir().join("profiles") }
 
 /// AUDIODECK_BUNDLED, else next to the program, else the Linux install location, else the source checkout.
