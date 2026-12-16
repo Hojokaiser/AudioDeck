@@ -43,7 +43,7 @@ impl App {
         q.rect_filled(plot, p.radius, p.plot);
         // what plays right now, behind everything
         let levels = self.live_spectrum(ui, e);
-        w::spectrum(&q, &p, plot, &levels, fx);
+        w::spectrum(&q, &p, plot, &levels, fx, |f| w::tint(&c.custom, f));
         for db in [-24, -12, 0, 12, 24] {
             q.hline(plot.left()..=plot.right(), gy(db as f32), Stroke::new(1.0, if db == 0 { p.track } else { p.grid }));
             q.text(pos2(plot.left() - 8.0, gy(db as f32)), Align2::RIGHT_CENTER, if db > 0 { format!("+{db}") } else { format!("{db}") }, body(11.0), p.text3);

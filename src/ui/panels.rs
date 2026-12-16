@@ -154,6 +154,8 @@ pub struct Ctx<'a> {
     pub testing: Option<usize>,
     pub speaker: &'a mut Option<Spk>,
     pub go: &'a mut Vec<Go>,
+    /// What the device plays right now, split into frequencies, behind its own equalizer.
+    pub live: Vec<f32>,
 }
 
 impl Ctx<'_> {
@@ -456,7 +458,7 @@ impl Ctx<'_> {
         });
         if let Some(g) = apply { for (b, v) in c.bands.iter().zip(g) { self.hub.write(b, Val::Num(v)); } }
         let active = self.hub.on(&c.enable).unwrap_or(true);
-        if let Some(i) = w::eq_graph(ui, p, c.height.unwrap_or(300.0) * self.drawn_as(c).scale, &mut gains, &c.band_labels, c.range, active) { self.hub.write(&c.bands[i], Val::Num(gains[i])); }
+        if let Some(i) = w::eq_graph_over(ui, p, c.height.unwrap_or(300.0) * self.drawn_as(c).scale, &mut gains, &c.band_labels, c.range, active, &self.live) { self.hub.write(&c.bands[i], Val::Num(gains[i])); }
         if c.preamp.is_some() {
             w::separator(ui, p);
             self.control(ui, &ControlDef { kind: "slider".into(), bind: c.preamp.clone(), label: Some("Level".into()), icon: Some("VolumeHigh".into()), description: Some("Raises or lowers the signal before the equalizer".into()), unit: Some("dB".into()), min: -c.preamp_range, max: c.preamp_range, step: 0.5, ..Default::default() });

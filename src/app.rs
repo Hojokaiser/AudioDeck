@@ -500,9 +500,19 @@ impl App {
         let status = self.status_text();
         let (phones, wear, testing) = (self.phones(), self.wear(), self.testing_side());
         let mine = self.device_picture();
+        // the device's own equalizer shows what it plays, like AudioDeck's does
+        let live = match self.dev.clone() {
+            Some(d) if cfg!(target_os = "linux") && self.set.meters && self.catalog.equalizer.as_deref() == Some(self.page.as_str()) => {
+                match self.endpoints_of(&d).into_iter().filter(|e| e.dir == Dir::Out).max_by_key(|e| (e.speakers.len(), e.default)) {
+                    Some(e) => { let ctx = self.ctx.clone(); self.spectrum.get(&format!("{}.monitor", e.id), move || ctx.request_repaint_after(Duration::from_millis(50))) }
+                    None => vec![],
+                }
+            }
+            _ => vec![],
+        };
         let mut go = vec![];
         let r = f(&mut Ctx { device_picture: mine, layout: &self.layout, catalog: &self.catalog, edit: self.edit.on, spots: vec![], p: &pal, hub: &mut self.hub, images: &mut self.images, profile: profile.as_deref(), variant: variant.as_ref(), panels: &self.panels, presets: &self.presets, device_title: &title, device_icon: icon, worn: self.dev.as_ref().is_some_and(|d| d.kind.worn()),
-            status: (&status.0, status.1), phones, wear: &wear, testing, speaker: &mut self.speaker, go: &mut go });
+            status: (&status.0, status.1), phones, wear: &wear, testing, speaker: &mut self.speaker, go: &mut go, live });
         for g in go {
             match g {
                 Go::Page(p) => self.page = p,
