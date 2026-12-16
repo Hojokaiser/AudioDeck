@@ -121,6 +121,25 @@ fn vendor_name(id: &str) -> String {
     }.into()
 }
 
+impl Device {
+    /// Maker and model to offer when nothing is known yet: the maker from the USB vendor id, the rest of the name as the model.
+    pub fn guess_brand(&self) -> (String, String) {
+        let brand = self.hid.as_ref().or(self.chip.as_ref()).and_then(|h| h.vid.as_deref()).and_then(usb_brand).unwrap_or("");
+        let model = self.title.strip_prefix(brand).map(str::trim).filter(|m| !brand.is_empty() && !m.is_empty()).unwrap_or(&self.title);
+        (brand.to_string(), model.to_string())
+    }
+}
+
+/// The maker of a USB sound device, by its vendor id; None when unknown (then nobody guesses from the name).
+pub fn usb_brand(vid: &str) -> Option<&'static str> {
+    Some(match vid.to_uppercase().as_str() {
+        "041E" => "Creative Labs", "1B1C" => "Corsair", "046D" => "Logitech", "1532" => "Razer", "0951" | "03F0" => "HyperX", "1038" => "SteelSeries",
+        "0B05" => "ASUS", "1395" => "EPOS", "0D8C" => "C-Media", "08BB" => "Texas Instruments", "1235" => "Focusrite", "1397" => "Behringer",
+        "2972" => "FiiO", "262A" => "Schiit", "0A12" => "Qualcomm", "2D99" => "Audeze", "1E7D" => "ROCCAT", "0FD9" => "Elgato", "17A0" => "Samson", "0D8D" => "Turtle Beach",
+        _ => return None,
+    })
+}
+
 /// Realtek device ids are the model number written in hex digits: 0x0897 = ALC897.
 fn codec_name(vendor: &str, dev: &str) -> String {
     let d = dev.trim_start_matches('0').to_uppercase();
@@ -330,6 +349,8 @@ mod tests {
         assert_eq!(codec_name("Realtek", "0897"), "ALC897");
         assert_eq!(codec_name("Realtek", "1220"), "ALC1220");
         assert_eq!(vendor_name("10ec"), "Realtek");
+        assert_eq!(usb_brand("041e"), Some("Creative Labs"));
+        assert_eq!(usb_brand("FFFF"), None);
     }
     #[cfg(target_os = "linux")]
     #[test]

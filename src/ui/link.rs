@@ -22,7 +22,7 @@ impl App {
         (modes, now)
     }
     /// The speaker setting inside a device that has one (Sound Blaster X7).
-    fn own_speakers(&self) -> Option<&ControlDef> { self.panels.values().flat_map(|x| &x.sections).flat_map(|x| &x.controls).find(|c| c.kind == "speakers" && c.mode.is_some() && c.bind.as_ref().is_some_and(|k| self.hub.has(k))) }
+    pub fn own_speakers(&self) -> Option<&ControlDef> { self.panels.values().flat_map(|x| &x.sections).flat_map(|x| &x.controls).find(|c| c.kind == "speakers" && c.mode.is_some() && c.bind.as_ref().is_some_and(|k| self.hub.has(k))) }
     /// The speakers it is set to, while it plays on speakers.
     fn own_set(&self) -> Option<u32> {
         let c = self.own_speakers()?;

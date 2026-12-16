@@ -70,7 +70,7 @@ impl App {
             if let Some(d) = d {
                 let mine = d.profile.as_ref().filter(|x| x.source == "user");
                 t.profile = mine.map(|x| x.id.clone());
-                (t.brand, t.model) = mine.map(|x| (x.vendor.clone(), x.model.clone())).unwrap_or_else(|| d.title.split_once(' ').map_or((String::new(), d.title.clone()), |x| (x.0.into(), x.1.into())));
+                (t.brand, t.model) = mine.map(|x| (x.vendor.clone(), x.model.clone())).unwrap_or_else(|| d.guess_brand());
                 let wear = d.wear();
                 t.what = WHAT.iter().position(|w| w.1 == d.kind.type_name() && w.2 == wear).or(WHAT.iter().position(|w| w.1 == d.kind.type_name())).unwrap_or(0);
                 t.step = 1;

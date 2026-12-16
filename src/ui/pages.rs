@@ -202,6 +202,9 @@ impl App {
         let hp_socket = card.jacks.iter().any(|j| j.out && !j.digital && j.name.to_lowercase().contains("headphone"));
         let switch = !d.kind.worn() && (own_out.is_some() || (hp_socket && modes.iter().any(|m| m.socket == Socket::Analog)));
         let mut go_phones: Option<bool> = None;
+        // what the device itself can do per speaker (Sound Blaster X7: level and polarity), from its hardware file
+        let own_def = self.own_speakers().cloned();
+        let mut own_write: Option<(String, crate::session::Val)> = None;
         self.head(ui, "@speakers/setup", if phones { "Headphones" } else { "Speaker setup" }, Some(if phones { "Check the left and right side and set their levels." } else if own { "What the computer sends to this device." } else { "Tell the computer which speakers you have, and check that each one works." }));
         w::card(ui, &p, |ui| {
             if switch {
@@ -228,6 +231,7 @@ impl App {
                     w::label(ui, &if phones { kind.name().into() } else { w::layout_name(set + 1) }, bold(if phones { 34.0 } else { 40.0 }), p.a);
                     if phones && let Some(k) = panels::phone_kinds(ui, &p, side - 10.0, &self.wear(), kind) { self.set_pref("headphoneType", k.id().into()); }
                     if !phones { w::label(ui, w::layout_text(set + 1), semi(15.0), p.text); }
+                    if phones && let Some(c) = &own_def && self.hub.on(&c.surround) == Some(true) { w::label(ui, "Stereo · virtual surround on", semi(15.0), p.text); }
                     if phones && (inside || d.kind.worn()) { /* speaker layouts mean nothing here */ }
                     else if offered.len() > 1 {
                         let names: Vec<_> = offered.iter().map(|s| (format!("{}  ·  {}", w::layout_name(s + 1), w::layout_text(s + 1)), true)).collect();
@@ -235,6 +239,23 @@ impl App {
                         if let Some(i) = w::dropdown(ui, "speaker layout", side - 10.0, &names[cur].0, &names) { want = Some((socket, offered[i])); }
                         w::caption(ui, &p, if phones { "Pick a surround layout here if you also have speakers on this card." } else { "Click a speaker to add or remove it. Click a front speaker, or right-click any speaker, to pick it: its level below lights up." });
                     } else if !phones { w::caption(ui, &p, "Click a speaker to pick it: its level below lights up."); if socket.is_some() { w::caption(ui, &p, "This output plays in stereo only."); } }
+                    // the device's own trim for the picked speaker
+                    if !phones && let Some(c) = &own_def && let Some(s) = self.speaker.filter(|s| w::present(set + 1, *s)) && let Some(spot) = w::SPOTS.iter().find(|x| x.0 == s) {
+                        let (lk, pk) = (c.levels.get(spot.5).filter(|k| self.hub.has(k)).cloned(), c.polarity.get(spot.5).filter(|k| self.hub.has(k)).cloned());
+                        if lk.is_some() || pk.is_some() {
+                            ui.add_space(10.0);
+                            w::overline(ui, &p, &format!("{} on the device", spot.4));
+                            if let Some(k) = lk {
+                                let mut v = self.hub.get(&k).map_or(0.0, crate::session::Val::num);
+                                if w::slider(ui, &p, side - 10.0, &mut v, &w::Range { min: -20.0, max: 20.0, step: 1.0 }, true, "Level on the device").changed() { own_write = Some((k, crate::session::Val::Num(v))); }
+                                w::caption(ui, &p, &format!("Level {v:+.0} dB, set inside the device"));
+                            }
+                            if let Some(k) = pk {
+                                let mut on = self.hub.get(&k).is_some_and(crate::session::Val::on);
+                                ui.horizontal(|ui| { if w::switch(ui, &p, &mut on, "Invert polarity").changed() { own_write = Some((k.clone(), crate::session::Val::Bool(on))); } w::caption(ui, &p, "Invert polarity"); });
+                            }
+                        }
+                    }
                     if fx && e.channels.len() >= 2 {
                         ui.add_space(10.0);
                         let mut c = room_now.clone().unwrap_or_else(|| room.clone());
@@ -271,6 +292,7 @@ impl App {
                 if clicked && self.pages.testing.is_none() { if !phones { self.speaker = s; } self.start_test(&e, i); }
             });
         });
+        if let Some((k, v)) = own_write { self.hub.write(&k, v); }
         if let Some(to) = go_phones && to != phones {
             if let Some(k) = &own_out { self.hub.write(k, crate::session::Val::Text(if to { "Headphones" } else { "Speakers" }.into())); }
             else {

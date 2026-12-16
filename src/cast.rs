@@ -18,6 +18,8 @@ const CHANNELS: u16 = 2;
 const BLOCK: usize = (RATE as usize / 50) * CHANNELS as usize * 2;
 /// Let the device go after this much silence.
 const QUIET: Duration = Duration::from_secs(60);
+/// Seconds of sound a device gets ahead when it connects; it plays this much later than the computer.
+const LEAD: f32 = 10.0;
 
 /// One sender per Chromecast or DLNA device in use.
 #[derive(Default)]
@@ -72,7 +74,7 @@ fn run_from(t: &Target, source: &str, stop: &AtomicBool) -> Result<(), String> {
             _ => {}
         }
         let data = Arc::new(block.clone());
-        listeners.lock().unwrap().retain(|tx| tx.send(data.clone()).is_ok());
+        listeners.lock().unwrap().retain(|tx| !matches!(tx.try_send(data.clone()), Err(mpsc::TrySendError::Disconnected(_))));
     }
     if let Some(s) = session { s.end(); }
     Ok(())
@@ -101,6 +103,8 @@ fn client(mut c: TcpStream, listeners: Listeners) -> std::io::Result<()> {
     let mut out = format!("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nCache-Control: no-cache\r\nConnection: close\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n\r\n").into_bytes();
     if ask.starts_with("HEAD") { return c.write_all(&out); }
     out.extend(wav_header());
+    // a few seconds ahead at once: Cast devices wait to buffer when a stream only comes as fast as it plays
+    out.extend(std::iter::repeat_n(0u8, (RATE as f32 * LEAD) as usize * CHANNELS as usize * 2));
     c.write_all(&out)?;
     // about a second may wait; a client that falls further behind loses sound instead of delaying everyone
     let (tx, rx) = mpsc::sync_channel(50);
@@ -316,7 +320,7 @@ mod live {
             for _ in 0..BLOCK / 4 { let v = ((n as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 1500.0) as i16; n += 1; b.extend(v.to_le_bytes()); b.extend(v.to_le_bytes()); }
             let data = Arc::new(b);
             let before = listeners.lock().unwrap().len();
-            listeners.lock().unwrap().retain(|tx| tx.send(data.clone()).is_ok());
+            listeners.lock().unwrap().retain(|tx| !matches!(tx.try_send(data.clone()), Err(mpsc::TrySendError::Disconnected(_))));
             if before > 0 && n % (RATE as u64) < (BLOCK / 4) as u64 { eprintln!("{:.1}s: {} listening, alive {}", begin.elapsed().as_secs_f32(), before, s.alive()); }
             std::thread::sleep(Duration::from_millis(19));
         }

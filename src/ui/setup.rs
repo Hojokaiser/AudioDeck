@@ -37,7 +37,8 @@ impl App {
         let told = d.about.as_ref();
         let (brand, model) = if !self.can_write() { (String::new(), d.title.clone()) } else { own(d).map(|x| (x.vendor.clone(), x.model.clone())).unwrap_or_else(|| match d.chip.as_ref().and_then(|c| c.vendor.clone().zip(c.codec.clone())) {
             Some(x) => x,
-            None => d.title.split_once(' ').map_or((String::new(), d.title.clone()), |x| (x.0.into(), x.1.into())),
+            // the maker from the USB vendor id; the name is never cut at a space ("Sound Blaster X7" is one model)
+            None => d.guess_brand(),
         }) };
         Answers {
             what: WHAT.iter().position(|w| w.0.type_name() == d.kind.type_name()).unwrap_or(0),
