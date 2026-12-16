@@ -20,6 +20,7 @@
   <content_rating type="oars-1.1" />
   <requires><display_length compare="ge">900</display_length></requires>
   <releases>
+    <release version="2026.12.16.05.56" date="2026-12-16"><description><p>Device profiles are now downloads from a shared library, and you can add your own. The headphone pictures have the colour of the theme, and you choose soundboard sliders, knobs or plain sliders for the whole app, its size and any colour. With Edit you arrange each device: drag, resize, rename, group or remove pages and controls, choose the look and size of each one, use your own picture and name your screens. Save your arrangement as a layout file, apart from the device's hardware file. You can set what each device is and which sockets it has. The speaker layout, the recording choice and the Linux profile of a card now follow each other. Volume controls light up with the live sound: you see what plays and whether your microphone hears you. Teaching a device now also works on Linux.</p></description></release>
     <release version="0.2.1" date="2026-12-14"><description><p>New headphone and headset pictures.</p></description></release>
     <release version="0.2.0" date="2026-12-14"><description><p>Rewritten in Rust. Volume, speaker setup, sockets, equalizer and app volumes for every card.</p></description></release>
     <release version="0.1.0" date="2026-12-09"><description><p>First preview.</p></description></release>

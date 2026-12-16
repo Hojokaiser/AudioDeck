@@ -3,7 +3,7 @@
   "title": "Recording", "icon": "Microphone", "subtitle": "Microphone and line-in.",
   "sections": [
     { "style": "card", "controls": [
-      { "type": "effect", "label": "Capture", "icon": "Microphone", "toggle": "CaptureOn", "level": "CaptureVolume", "scale": 1, "display": "slider" },
+      { "type": "effect", "label": "Capture", "icon": "Microphone", "toggle": "CaptureOn", "level": "CaptureVolume", "scale": 1 },
       { "type": "segmented", "label": "Input", "icon": "Import", "bind": "InputSource", "options": [
         { "label": "Front mic", "value": "Front Mic" }, { "label": "Rear mic", "value": "Rear Mic" }, { "label": "Line in", "value": "Line" } ] } ] },
     { "title": "Mic boost", "style": "card", "controls": [

@@ -1,4 +1,4 @@
-//! Works out a device's commands by watching what its maker's app sends (USBPcap recordings on Windows).
+//! Works out a device's commands by watching what its maker's app sends (USBPcap on Windows, the kernel's USB monitor on Linux).
 
 use std::collections::{HashMap, HashSet};
 
@@ -111,8 +111,8 @@ pub fn read_pcap(b: &[u8], vid: &str, pid: &str) -> Result<Vec<Packet>, String> 
     let mut out = vec![];
     if b.len() < 24 { return Ok(out); }
     let magic = u32a(b, 0);
-    if magic != 0xA1B2C3D4 && magic != 0xA1B23C4D { return Err("Not a pcap file".into()); }
-    if u32a(b, 20) != 249 { return Err("Not a USBPcap recording".into()); }
+    if magic != 0xA1B2C3D4 && magic != 0xA1B23C4D { return Err("This isn't a .pcap recording. In Wireshark, save it as \"pcap\", not \"pcapng\".".into()); }
+    if u32a(b, 20) != 249 { return Err("This recording wasn't made with USBPcap on Windows.".into()); }
     let want = (u16::from_str_radix(vid, 16).map_err(|e| e.to_string())?, u16::from_str_radix(pid, 16).map_err(|e| e.to_string())?);
     let strip = |d: &[u8], id: u8| if id != 0 && d.first() == Some(&id) { d[1..].to_vec() } else { d.to_vec() };
     let mut target = HashSet::new();
@@ -146,16 +146,74 @@ pub fn read_pcap(b: &[u8], vid: &str, pid: &str) -> Result<Vec<Packet>, String> 
     Ok(out)
 }
 
+/// One event of Linux's USB monitor, as read from /dev/usbmonN: a 48-byte header (struct mon_bin_hdr), then the data.
+/// Gives the output report in it, if it was sent to this device.
+#[cfg_attr(windows, allow(dead_code))]
+fn usbmon_report(h: &[u8; 48], data: &[u8], device: u8) -> Option<Packet> {
+    let (kind, transfer, endpoint) = (h[8], h[9], h[10]);
+    if kind != b'S' || h[11] != device || h[15] != 0 || data.is_empty() { return None; } // submitted, with data
+    let time = i64::from_le_bytes(h[16..24].try_into().unwrap()) as f64 + i32::from_le_bytes(h[24..28].try_into().unwrap()) as f64 / 1e6;
+    let data = match transfer {
+        2 if h[14] == 0 && h[40] == 0x21 && h[41] == 9 && h[43] == 2 => if h[42] != 0 && data[0] == h[42] { &data[1..] } else { data }, // SET_REPORT of an output report
+        1 if endpoint & 0x80 == 0 => data,
+        _ => return None,
+    };
+    Some(Packet { time, data: data.to_vec() })
+}
+
 // ------------------------------------------------------------------ recording
-#[cfg(windows)]
+pub fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
 pub use recorder::*;
+
+#[cfg(target_os = "linux")]
+mod recorder {
+    use super::*;
+    use crate::detect::Detected;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}};
+
+    pub fn available() -> bool { true }
+
+    /// Keeps what is sent to one device; everything else on the bus is dropped as it comes in.
+    #[derive(Clone)]
+    pub struct Recorder { got: Arc<Mutex<Vec<Packet>>>, run: Arc<AtomicBool> }
+    impl Recorder {
+        pub fn start(h: &Detected) -> Result<Recorder, String> {
+            let number = |f: &str| std::fs::read_to_string(format!("/sys/bus/usb/devices/{}/{f}", h.parent)).ok().and_then(|s| s.trim().parse::<u8>().ok()).ok_or("The device was unplugged");
+            let (bus, device) = (number("busnum")?, number("devnum")?);
+            let mut pipe = crate::access::usb_traffic(bus)?;
+            let rec = Recorder { got: Default::default(), run: Arc::new(AtomicBool::new(true)) };
+            let r = rec.clone();
+            std::thread::spawn(move || {
+                let (mut head, mut data) = ([0u8; 48], vec![]);
+                while r.run.load(Relaxed) {
+                    let mut p = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                    if unsafe { libc::poll(&mut p, 1, 300) } == 0 { continue; }
+                    if pipe.read_exact(&mut head).is_err() { break; }
+                    data.resize(u32::from_le_bytes(head[36..40].try_into().unwrap()) as usize, 0);
+                    if data.len() > 1 << 22 || pipe.read_exact(&mut data).is_err() { break; }
+                    if let Some(p) = usbmon_report(&head, &data, device) { r.got.lock().unwrap().push(p); }
+                }
+                r.run.store(false, Relaxed); // the pipe closes here, and with it the helper ends
+            });
+            Ok(rec)
+        }
+        pub fn running(&self) -> bool { self.run.load(Relaxed) }
+        pub fn packets(&self, from: f64, to: f64) -> Vec<Packet> {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            self.got.lock().unwrap().iter().filter(|p| p.time >= from && p.time <= to).cloned().collect()
+        }
+        pub fn stop(&self) { self.run.store(false, Relaxed); }
+    }
+}
+
 #[cfg(windows)]
 mod recorder {
     use super::*;
     use std::path::PathBuf;
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
 
-    pub fn now() -> f64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
     fn tool() -> PathBuf { PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into())).join("USBPcap").join("USBPcapCMD.exe") }
     pub fn available() -> bool { tool().is_file() }
 
@@ -163,7 +221,9 @@ mod recorder {
     #[derive(Clone)]
     pub struct Recorder { dir: PathBuf, vid: String, pid: String }
     impl Recorder {
-        pub fn start(vid: &str, pid: &str) -> Result<Recorder, String> {
+        pub fn running(&self) -> bool { true }
+        pub fn start(h: &crate::detect::Detected) -> Result<Recorder, String> {
+            let (vid, pid) = (h.vid.clone().unwrap_or_default(), h.pid.clone().unwrap_or_default());
             use std::os::windows::process::CommandExt;
             let dir = crate::profile::shared_temp().join(format!("AudioDeck-recording-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -189,7 +249,7 @@ $procs | ForEach-Object {{ Stop-Process -Id $_.Id -Force -ErrorAction SilentlyCo
             for _ in 0..100 { if !ok || dir.join("started").exists() { break; } std::thread::sleep(Duration::from_millis(100)); }
             if !dir.join("started").exists() { let _ = std::fs::remove_dir_all(&dir); return Err("Recording didn't start. Windows needs your OK to let USBPcap record.".into()); }
             std::thread::sleep(Duration::from_millis(700)); // every hub writes the device descriptors first
-            Ok(Recorder { dir, vid: vid.into(), pid: pid.into() })
+            Ok(Recorder { dir, vid, pid })
         }
         pub fn packets(&self, from: f64, to: f64) -> Vec<Packet> {
             std::thread::sleep(Duration::from_millis(600)); // USBPcap writes in small batches
@@ -219,6 +279,17 @@ mod tests {
     fn explains_failures() {
         assert!(infer(&[], None)[0].problem.as_ref().unwrap().contains("Nothing was sent"));
         assert!(infer(&p(&[&[1, 2, 3]]), None)[0].problem.as_ref().unwrap().contains("only changed once"));
+    }
+    #[test]
+    fn reads_the_linux_usb_monitor() {
+        let head = |kind: u8, transfer: u8, endpoint: u8, device: u8, setup: [u8; 8]| { let mut h = [0u8; 48]; h[8..12].copy_from_slice(&[kind, transfer, endpoint, device]); h[16] = 100; h[24..28].copy_from_slice(&500000i32.to_le_bytes()); h[40..].copy_from_slice(&setup); h };
+        let set = [0x21, 9, 0, 2, 4, 0, 3, 0];
+        let p = usbmon_report(&head(b'S', 2, 0, 92, set), &[0x26, 1, 9], 92).unwrap();
+        assert_eq!((p.time, p.data), (100.5, vec![0x26, 1, 9]));
+        assert!(usbmon_report(&head(b'S', 2, 0, 93, set), &[0x26, 1, 9], 92).is_none()); // another device
+        assert!(usbmon_report(&head(b'C', 2, 0, 92, set), &[0x26, 1, 9], 92).is_none()); // the answer
+        assert!(usbmon_report(&head(b'S', 1, 4, 92, [0; 8]), &[1, 2], 92).is_some() && usbmon_report(&head(b'S', 1, 0x84, 92, [0; 8]), &[1, 2], 92).is_none());
+        assert!(usbmon_report(&head(b'S', 0, 4, 92, [0; 8]), &[1, 2], 92).is_none()); // sound
     }
     #[test]
     fn reads_a_recording() {

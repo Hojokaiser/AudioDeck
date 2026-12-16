@@ -5,14 +5,17 @@ mod access;
 #[cfg(target_os = "linux")]
 mod alsa;
 mod app;
+mod cast;
 mod cli;
 mod detect;
 mod effects;
 mod hid;
 mod icons;
 mod jacks;
+mod layout;
 mod learn;
 mod mixer;
+mod net;
 mod packs;
 mod profile;
 mod session;

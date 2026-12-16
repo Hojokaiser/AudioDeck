@@ -1,0 +1,354 @@
+//! Chromecast and DLNA, the way VLC does it: AudioDeck serves the sound itself as a stream on the home network
+//! and tells the device to play that stream. The protocol part is the same on every system; the sound comes from
+//! the output made for the device (Linux: a PipeWire output whose sound AudioDeck records).
+//!
+//! A device is only woken while something plays on its output, and let go after a minute of silence.
+
+use crate::net::{Kind, Target};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+const RATE: u32 = 48000;
+const CHANNELS: u16 = 2;
+/// 20 ms of sound.
+const BLOCK: usize = (RATE as usize / 50) * CHANNELS as usize * 2;
+/// Let the device go after this much silence.
+const QUIET: Duration = Duration::from_secs(60);
+
+/// One sender per Chromecast or DLNA device in use.
+#[derive(Default)]
+pub struct Casts { running: HashMap<String, (Target, Arc<AtomicBool>)>, pub errors: Arc<Mutex<Vec<String>>> }
+
+impl Casts {
+    /// Start what is new, stop what is gone. Cheap to call often.
+    pub fn follow(&mut self, targets: &[Target]) {
+        let want: Vec<&Target> = targets.iter().filter(|t| t.used == crate::net::Use::Output && matches!(t.kind(), Kind::Chromecast | Kind::Dlna)).collect();
+        self.running.retain(|k, (t, stop)| {
+            let keep = want.iter().any(|w| w.key() == *k && *w == t);
+            if !keep { stop.store(true, Relaxed); }
+            keep
+        });
+        for t in want {
+            if self.running.contains_key(&t.key()) { continue; }
+            let stop = Arc::new(AtomicBool::new(false));
+            let (t2, s2, errors) = (t.clone(), stop.clone(), self.errors.clone());
+            let _ = std::thread::Builder::new().name("cast".into()).spawn(move || if let Err(e) = run(&t2, &s2) { errors.lock().unwrap().push(format!("{}: {e}", t2.name)); });
+            self.running.insert(t.key(), (t.clone(), stop));
+        }
+    }
+}
+impl Drop for Casts { fn drop(&mut self) { for (_, s) in self.running.values() { s.store(true, Relaxed); } } }
+
+/// Records the device's output; while there is sound, the device plays it from our stream.
+fn run(t: &Target, stop: &AtomicBool) -> Result<(), String> { run_from(t, &format!("audiodeck-cast-{}", t.node()), stop) }
+fn run_from(t: &Target, source: &str, stop: &AtomicBool) -> Result<(), String> {
+    let mut rec = Recorder::open(source, CHANNELS as u8, BLOCK)?;
+    let listeners: Listeners = Default::default();
+    let server = TcpListener::bind(("0.0.0.0", 0)).map_err(|e| e.to_string())?;
+    let port = server.local_addr().map_err(|e| e.to_string())?.port();
+    { let l = listeners.clone(); std::thread::spawn(move || serve(server, l)); }
+    let ip: IpAddr = t.ip.parse().map_err(|_| "no address".to_string())?;
+    let url = format!("http://{}:{port}/audiodeck.wav", local_ip(ip).ok_or("not on the same network")?);
+    let mut block = vec![0u8; BLOCK];
+    let (mut last_sound, mut session): (Option<Instant>, Option<Session>) = (None, None);
+    // after a failed start, wait before trying again
+    let mut retry = Instant::now();
+    while !stop.load(Relaxed) {
+        if !rec.read(&mut block) { return Err("the sound stopped".into()); }
+        let loud = block.chunks_exact(2).any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 16);
+        if loud { last_sound = Some(Instant::now()); }
+        let wanted = last_sound.is_some_and(|t| t.elapsed() < QUIET);
+        match (&mut session, wanted) {
+            (None, true) if retry <= Instant::now() => {
+                session = Session::start(t, &url).map_err(|e| eprintln!("cast {}: {e}", t.name)).ok();
+                if session.is_none() { retry = Instant::now() + Duration::from_secs(15); }
+            }
+            (Some(_), false) => { if let Some(s) = session.take() { s.end(); } }
+            (Some(s), true) => if !s.alive() { session = None; last_sound = None; }
+            _ => {}
+        }
+        let data = Arc::new(block.clone());
+        listeners.lock().unwrap().retain(|tx| tx.send(data.clone()).is_ok());
+    }
+    if let Some(s) = session { s.end(); }
+    Ok(())
+}
+
+/// The address of this computer that the device can reach.
+fn local_ip(to: IpAddr) -> Option<IpAddr> {
+    let s = UdpSocket::bind(if to.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok()?;
+    s.connect((to, 9)).ok()?;
+    s.local_addr().ok().map(|a| a.ip())
+}
+
+// ---- the stream: an endless WAV file over HTTP, one copy per connection
+type Listeners = Arc<Mutex<Vec<mpsc::SyncSender<Arc<Vec<u8>>>>>>;
+fn serve(server: TcpListener, listeners: Listeners) {
+    for c in server.incoming().flatten() {
+        let l = listeners.clone();
+        std::thread::spawn(move || { let _ = client(c, l); });
+    }
+}
+fn client(mut c: TcpStream, listeners: Listeners) -> std::io::Result<()> {
+    c.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut head = [0u8; 2048];
+    let n = c.read(&mut head)?;
+    let ask = String::from_utf8_lossy(&head[..n]);
+    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nCache-Control: no-cache\r\nConnection: close\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n\r\n").into_bytes();
+    if ask.starts_with("HEAD") { return c.write_all(&out); }
+    out.extend(wav_header());
+    c.write_all(&out)?;
+    // about a second may wait; a client that falls further behind loses sound instead of delaying everyone
+    let (tx, rx) = mpsc::sync_channel(50);
+    listeners.lock().unwrap().push(tx);
+    for b in rx { c.write_all(&b)?; }
+    Ok(())
+}
+fn wav_header() -> Vec<u8> {
+    let mut h = Vec::with_capacity(44);
+    let rate_bytes = RATE * CHANNELS as u32 * 2;
+    h.extend(b"RIFF"); h.extend(u32::MAX.to_le_bytes()); h.extend(b"WAVEfmt ");
+    h.extend(16u32.to_le_bytes()); h.extend(1u16.to_le_bytes()); h.extend(CHANNELS.to_le_bytes()); h.extend(RATE.to_le_bytes());
+    h.extend(rate_bytes.to_le_bytes()); h.extend((CHANNELS * 2).to_le_bytes()); h.extend(16u16.to_le_bytes());
+    h.extend(b"data"); h.extend((u32::MAX - 36).to_le_bytes());
+    h
+}
+
+// ---- telling the device to play
+enum Session { Cast(Cast), Dlna(String) }
+impl Session {
+    fn start(t: &Target, url: &str) -> Result<Session, String> {
+        match t.kind() {
+            Kind::Chromecast => Cast::start(&t.ip, t.port, url, &t.name).map(Session::Cast),
+            _ => { let c = t.info.get("control").ok_or("it didn't say how to control it")?.clone(); dlna(&c, url, &t.name)?; Ok(Session::Dlna(c)) }
+        }
+    }
+    fn alive(&mut self) -> bool { match self { Session::Cast(c) => c.alive(), Session::Dlna(_) => true } }
+    fn end(self) { match self { Session::Cast(c) => c.end(), Session::Dlna(c) => { let _ = soap(&c, "Stop", ""); } } }
+}
+
+// DLNA: UPnP AVTransport, two SOAP calls
+fn soap(control: &str, action: &str, args: &str) -> Result<(), String> {
+    let body = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID>{args}</u:{action}></s:Body></s:Envelope>");
+    ureq::post(control).header("Content-Type", "text/xml; charset=\"utf-8\"").header("SOAPACTION", &format!("\"urn:schemas-upnp-org:service:AVTransport:1#{action}\""))
+        .config().timeout_global(Some(Duration::from_secs(5))).build().send(body.as_bytes()).map(|_| ()).map_err(|e| e.to_string())
+}
+fn xml(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
+fn dlna(control: &str, url: &str, name: &str) -> Result<(), String> {
+    let didl = format!("<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>AudioDeck</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo=\"http-get:*:audio/wav:*\">{}</res></item></DIDL-Lite>", xml(url));
+    let _ = name;
+    soap(control, "SetAVTransportURI", &format!("<CurrentURI>{}</CurrentURI><CurrentURIMetaData>{}</CurrentURIMetaData>", xml(url), xml(&didl)))?;
+    soap(control, "Play", "<Speed>1</Speed>")
+}
+
+// Chromecast: the Cast protocol, small protobuf messages over TLS on port 8009
+const NS_CONNECTION: &str = "urn:x-cast:com.google.cast.tp.connection";
+const NS_HEARTBEAT: &str = "urn:x-cast:com.google.cast.tp.heartbeat";
+const NS_RECEIVER: &str = "urn:x-cast:com.google.cast.receiver";
+const NS_MEDIA: &str = "urn:x-cast:com.google.cast.media";
+/// Google's Default Media Receiver, which plays a stream from an address.
+const PLAYER: &str = "CC1AD845";
+
+struct Cast { tls: rustls::StreamOwned<rustls::ClientConnection, TcpStream>, app: String, ping: Instant, alive: bool }
+impl Cast {
+    fn start(ip: &str, port: u16, url: &str, name: &str) -> Result<Cast, String> {
+        let addr: IpAddr = ip.parse().map_err(|_| "no address")?;
+        let tcp = TcpStream::connect_timeout(&(addr, if port == 0 { 8009 } else { port }).into(), Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        // the secure handshake gets its time; afterwards reading only waits a moment
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+        let mut conn = rustls::ClientConnection::new(tls_config(), rustls::pki_types::ServerName::IpAddress(addr.into())).map_err(|e| e.to_string())?;
+        let mut tcp = tcp;
+        while conn.is_handshaking() { conn.complete_io(&mut tcp).map_err(|e| e.to_string())?; }
+        tcp.set_read_timeout(Some(Duration::from_millis(200))).map_err(|e| e.to_string())?;
+        let mut c = Cast { tls: rustls::StreamOwned::new(conn, tcp), app: String::new(), ping: Instant::now(), alive: true };
+        c.send("receiver-0", NS_CONNECTION, r#"{"type":"CONNECT"}"#)?;
+        c.send("receiver-0", NS_RECEIVER, &format!(r#"{{"type":"LAUNCH","appId":"{PLAYER}","requestId":1}}"#))?;
+        // wait until the player runs, and learn where to talk to it
+        let begin = Instant::now();
+        while c.app.is_empty() && begin.elapsed() < Duration::from_secs(15) {
+            if let Some((ns, payload)) = c.receive()? && ns == NS_RECEIVER && payload.contains(PLAYER) {
+                c.app = json_after(&payload, "\"transportId\":").unwrap_or_default();
+            }
+        }
+        if c.app.is_empty() { return Err("the player didn't start".into()); }
+        let app = c.app.clone();
+        c.send(&app, NS_CONNECTION, r#"{"type":"CONNECT"}"#)?;
+        let title = name.replace(['"', '\\'], "");
+        c.send(&app, NS_MEDIA, &format!(r#"{{"type":"LOAD","requestId":2,"autoplay":true,"media":{{"contentId":"{url}","streamType":"LIVE","contentType":"audio/wav","metadata":{{"metadataType":0,"title":"AudioDeck → {title}"}}}}}}"#))?;
+        Ok(c)
+    }
+    fn send(&mut self, to: &str, ns: &str, payload: &str) -> Result<(), String> {
+        let mut m = vec![0x08, 0x00];
+        for (tag, s) in [(0x12u8, "sender-0"), (0x1a, to), (0x22, ns)] { field(&mut m, tag, s.as_bytes()); }
+        m.extend([0x28, 0x00]);
+        field(&mut m, 0x32, payload.as_bytes());
+        let mut out = (m.len() as u32).to_be_bytes().to_vec();
+        out.extend(m);
+        self.tls.write_all(&out).and_then(|_| self.tls.flush()).map_err(|e| { self.alive = false; e.to_string() })
+    }
+    /// One message, if one came within a moment: (namespace, payload).
+    fn receive(&mut self) -> Result<Option<(String, String)>, String> {
+        let mut len = [0u8; 4];
+        match self.tls.read_exact(&mut len) {
+            Ok(()) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(None),
+            Err(e) => { self.alive = false; return Err(e.to_string()); }
+        }
+        let n = u32::from_be_bytes(len) as usize;
+        if n > 1 << 20 { self.alive = false; return Err("bad message".into()); }
+        let mut m = vec![0u8; n];
+        // the rest of a message comes right behind its length
+        let begin = Instant::now();
+        let mut got = 0;
+        while got < n {
+            match self.tls.read(&mut m[got..]) {
+                Ok(0) => { self.alive = false; return Err("closed".into()); }
+                Ok(k) => got += k,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) && begin.elapsed() < Duration::from_secs(3) => {}
+                Err(e) => { self.alive = false; return Err(e.to_string()); }
+            }
+        }
+        let (ns, payload) = (string_field(&m, 4).unwrap_or_default(), string_field(&m, 6).unwrap_or_default());
+        if ns == NS_HEARTBEAT && payload.contains("\"PING\"") { let _ = self.send("receiver-0", NS_HEARTBEAT, r#"{"type":"PONG"}"#); }
+        if ns == NS_CONNECTION && payload.contains("CLOSE") { self.alive = false; }
+        Ok(Some((ns, payload)))
+    }
+    /// Keeps the connection up. False when the device stopped playing for us (someone else cast, or it was switched off).
+    fn alive(&mut self) -> bool {
+        if self.ping.elapsed() > Duration::from_secs(5) { self.ping = Instant::now(); let _ = self.send("receiver-0", NS_HEARTBEAT, r#"{"type":"PING"}"#); }
+        while let Ok(Some((ns, p))) = self.receive() {
+            // another app took over the device
+            if ns == NS_RECEIVER && p.contains("RECEIVER_STATUS") && !p.contains(PLAYER) { self.alive = false; }
+        }
+        self.alive
+    }
+    fn end(mut self) {
+        let app = self.app.clone();
+        let _ = self.send("receiver-0", NS_RECEIVER, &format!(r#"{{"type":"STOP","sessionId":"{app}","requestId":3}}"#));
+        let _ = self.send(&app, NS_CONNECTION, r#"{"type":"CLOSE"}"#);
+    }
+}
+fn varint(m: &mut Vec<u8>, mut n: usize) { while n >= 0x80 { m.push((n as u8) | 0x80); n >>= 7; } m.push(n as u8); }
+fn field(m: &mut Vec<u8>, tag: u8, data: &[u8]) { m.push(tag); varint(m, data.len()); m.extend(data); }
+/// A text field of a protobuf message.
+fn string_field(m: &[u8], want: u64) -> Option<String> {
+    let mut i = 0;
+    let read = |i: &mut usize| -> Option<u64> { let mut v = 0u64; let mut s = 0; loop { let b = *m.get(*i)?; *i += 1; v |= ((b & 0x7f) as u64) << s; if b < 0x80 { return Some(v); } s += 7; } };
+    while i < m.len() {
+        let key = read(&mut i)?;
+        match key & 7 {
+            0 => { read(&mut i)?; }
+            2 => { let n = read(&mut i)? as usize; let d = m.get(i..i + n)?; i += n; if key >> 3 == want { return Some(String::from_utf8_lossy(d).into_owned()); } }
+            _ => return None,
+        }
+    }
+    None
+}
+fn json_after(s: &str, key: &str) -> Option<String> { let r = s.split_once(key)?.1.trim_start().strip_prefix('"')?; Some(r.split('"').next()?.to_string()) }
+
+/// Cast devices show a certificate of their own, not one a browser would trust; like every Cast sender, AudioDeck accepts it.
+fn tls_config() -> Arc<rustls::ClientConfig> {
+    #[derive(Debug)]
+    struct Any(Arc<rustls::crypto::CryptoProvider>);
+    impl rustls::client::danger::ServerCertVerifier for Any {
+        fn verify_server_cert(&self, _: &rustls::pki_types::CertificateDer, _: &[rustls::pki_types::CertificateDer], _: &rustls::pki_types::ServerName, _: &[u8], _: rustls::pki_types::UnixTime) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> { Ok(rustls::client::danger::ServerCertVerified::assertion()) }
+        fn verify_tls12_signature(&self, m: &[u8], c: &rustls::pki_types::CertificateDer, d: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> { rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms) }
+        fn verify_tls13_signature(&self, m: &[u8], c: &rustls::pki_types::CertificateDer, d: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> { rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms) }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> { self.0.signature_verification_algorithms.supported_schemes() }
+    }
+    #[allow(deprecated)] // post-quantum key exchange isn't needed in a home network
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Arc::new(rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().expect("tls")
+        .dangerous().with_custom_certificate_verifier(Arc::new(Any(provider))).with_no_client_auth())
+}
+
+use crate::system::record::Recorder;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cast_messages_read_back() {
+        let mut m = vec![0x08, 0x00];
+        for (tag, s) in [(0x12u8, "sender-0"), (0x1a, "receiver-0"), (0x22, NS_RECEIVER)] { field(&mut m, tag, s.as_bytes()); }
+        m.extend([0x28, 0x00]);
+        let long = format!(r#"{{"type":"RECEIVER_STATUS","status":{{"applications":[{{"appId":"{PLAYER}","transportId":"web-7"}}]}},"pad":"{}"}}"#, "x".repeat(300));
+        field(&mut m, 0x32, long.as_bytes());
+        assert_eq!(string_field(&m, 4).as_deref(), Some(NS_RECEIVER));
+        assert_eq!(json_after(&string_field(&m, 6).unwrap(), "\"transportId\":").as_deref(), Some("web-7"));
+        assert_eq!(wav_header().len(), 44);
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::*;
+    /// Lists what Detect finds, and plays a quiet tone for 3 seconds on the Cast device named in CAST (part of its name):
+    /// `CAST=Kitchen cargo test cast::live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn tone_on_a_cast_device() {
+        let mut f = crate::net::Finder::new(|| {});
+        f.search(true);
+        let want = std::env::var("CAST").unwrap_or_default();
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_secs(10) && !(f.found().iter().any(|x| !want.is_empty() && x.name.contains(&want) && (x.kind == if std::env::var("DLNA").is_ok() { Kind::Dlna } else { Kind::Chromecast }))) { std::thread::sleep(Duration::from_millis(200)); }
+        let found: Vec<Target> = f.found().iter().map(Target::from_found).collect();
+        for t in &found { eprintln!("{:<10} {:<28} {}:{} {:?}", t.kind, t.name, t.ip, t.port, t.info.get("control")); }
+        if want.is_empty() { return; }
+        let kind = if std::env::var("DLNA").is_ok() { Kind::Dlna } else { Kind::Chromecast };
+        let t = found.iter().find(|t| t.kind() == kind && t.name.contains(&want)).expect("not found");
+        let listeners: Listeners = Default::default();
+        let server = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        { let l = listeners.clone(); std::thread::spawn(move || serve(server, l)); }
+        let url = format!("http://{}:{port}/audiodeck.wav", local_ip(t.ip.parse().unwrap()).unwrap());
+        eprintln!("playing {url} on {}", t.name);
+        let mut s = Session::start(t, &url).expect("start");
+        let begin = Instant::now();
+        let mut n = 0u64;
+        while begin.elapsed() < Duration::from_secs(8) {
+            let mut b = Vec::with_capacity(BLOCK);
+            for _ in 0..BLOCK / 4 { let v = ((n as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 1500.0) as i16; n += 1; b.extend(v.to_le_bytes()); b.extend(v.to_le_bytes()); }
+            let data = Arc::new(b);
+            let before = listeners.lock().unwrap().len();
+            listeners.lock().unwrap().retain(|tx| tx.send(data.clone()).is_ok());
+            if before > 0 && n % (RATE as u64) < (BLOCK / 4) as u64 { eprintln!("{:.1}s: {} listening, alive {}", begin.elapsed().as_secs_f32(), before, s.alive()); }
+            std::thread::sleep(Duration::from_millis(19));
+        }
+        s.end();
+    }
+}
+
+#[cfg(test)]
+mod chain {
+    use super::*;
+    /// The whole way: sound played into the output "wifi-stream.test" reaches the Cast device named in CAST.
+    /// Needs `pw-loopback` running with the node names `pipewire_modules` gives (see the session notes).
+    #[test]
+    #[ignore]
+    fn output_to_cast_device() {
+        let mut f = crate::net::Finder::new(|| {});
+        f.search(true);
+        let want = std::env::var("CAST").unwrap();
+        let begin = Instant::now();
+        let t = loop {
+            if let Some(t) = f.found().iter().find(|x| x.kind == Kind::Chromecast && x.name.contains(&want)) { break t.clone(); }
+            assert!(begin.elapsed() < Duration::from_secs(10), "not found");
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let mut t = Target::from_found(&t);
+        t.used = crate::net::Use::Output;
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(12)); s2.store(true, Relaxed); });
+        // the test names the source after this target's node; pw-loopback made it as "audiodeck-cast-wifi-stream.test"
+        t.name = "test".into();
+        t.kind = "chromecast".into();
+        eprintln!("{:?}", run_from(&t, "audiodeck-cast-wifi-stream.test", &stop));
+    }
+}

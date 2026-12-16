@@ -1,5 +1,5 @@
 {
-  "$schema": "../../../../schema/panel.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/panel.schema.json",
   "title": "Advanced", "icon": "CogOutline", "subtitle": "Device behaviour.",
   "sections": [
     { "style": "card", "controls": [

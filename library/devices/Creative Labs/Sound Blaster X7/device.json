@@ -1,11 +1,15 @@
 {
-  "$schema": "../../../schema/device.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/device.schema.json",
   "vendor": "Creative Labs",
   "model": "Sound Blaster X7",
   "description": "USB DAC/amp with SBX effects. Control runs over the HID interface (MI_04), so it works with any audio driver, including Microsoft's USB Audio 2.0 driver and Linux snd-usb-audio.",
-  "version": "1.1.0",
+  "version": "1.3.0",
   "authors": ["AudioDeck contributors"],
   "image": "images/device.png",
+
+  // An amplifier: anything can be plugged into its headphone sockets.
+  "type": "sound-card",
+  "wear": ["over-ear", "headset", "in-ear"],
 
   // Colour editions: same USB IDs, so the user picks theirs on the Home page.
   // Black & Gold is the standard model; the pearl-white Limited Edition came out in 2015.

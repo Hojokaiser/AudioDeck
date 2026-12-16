@@ -7,6 +7,9 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")] #[path = "linux.rs"] mod backend;
 #[cfg(windows)] #[path = "windows.rs"] mod backend;
+pub mod meter;
+pub mod record;
+pub mod spectrum;
 #[cfg(target_os = "linux")] pub use backend::pipewire_tool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,6 +27,8 @@ pub struct Card {
     /// Hardware id (Windows), e.g. USB\VID_041E&PID_323A.
     pub hardware: String,
     pub bluetooth: bool,
+    /// A Wi-Fi streaming device: AudioDeck made it, it has no hardware.
+    pub network: bool,
     pub modes: Vec<Choice>,
     pub mode: String,
     /// Sockets as the sound server knows them; on Linux the driver often knows more.

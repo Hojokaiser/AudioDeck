@@ -78,6 +78,23 @@
           "items": {
             "$ref": "#/definitions/control"
           }
+        },
+        "when": {
+          "type": "object",
+          "required": [
+            "bind",
+            "is"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "bind": {
+              "$ref": "#/definitions/binding"
+            },
+            "is": {
+              "type": "string"
+            }
+          },
+          "description": "Only shown while this setting has this value, e.g. speaker settings while the speakers play."
         }
       }
     },
@@ -153,14 +170,6 @@
         "level": {
           "$ref": "#/definitions/binding",
           "description": "effect: level value."
-        },
-        "display": {
-          "enum": [
-            "auto",
-            "slider",
-            "knob"
-          ],
-          "description": "effect: auto follows the skin."
         },
         "unit": {
           "type": "string",
@@ -265,6 +274,23 @@
         "surround": {
           "type": "string",
           "description": "speakers: value key of the surround effect switch; on headphones, virtual speakers are drawn while it is on"
+        },
+        "when": {
+          "type": "object",
+          "required": [
+            "bind",
+            "is"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "bind": {
+              "$ref": "#/definitions/binding"
+            },
+            "is": {
+              "type": "string"
+            }
+          },
+          "description": "Only shown while this setting has this value, e.g. speaker settings while the speakers play."
         }
       }
     }

@@ -38,6 +38,74 @@
       "type": "string",
       "description": "Inherit commands, values, transports and panels from another profile, e.g. \"Realtek/_template\"."
     },
+    "type": {
+      "enum": [
+        "sound-card",
+        "headset",
+        "headphones",
+        "earphones",
+        "microphone"
+      ],
+      "description": "What the device is. Without it AudioDeck guesses from the device's name."
+    },
+    "wear": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "over-ear",
+          "headset",
+          "in-ear"
+        ]
+      },
+      "description": "What can be worn with it, the usual one first. A headset whose microphone comes off: [\"headset\", \"over-ear\"]. Left out: whatever suits the type."
+    },
+    "sockets": {
+      "type": "array",
+      "description": "The sockets on the device, not counting its own USB plug. An empty list: it has none. Left out: what the computer finds.",
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "place": {
+            "enum": [
+              "front",
+              "back",
+              "side"
+            ]
+          },
+          "color": {
+            "enum": [
+              "green",
+              "pink",
+              "blue",
+              "black",
+              "orange",
+              "grey",
+              "red",
+              "yellow",
+              "purple",
+              "white"
+            ]
+          },
+          "out": {
+            "type": "boolean",
+            "description": "Sound comes out of it."
+          },
+          "digital": {
+            "type": "boolean",
+            "description": "Optical, coaxial or HDMI."
+          }
+        }
+      }
+    },
     "match": {
       "type": "array",
       "description": "The profile is used when any rule matches detected hardware. Exact matches beat wildcards.",
@@ -51,9 +119,10 @@
           "bus": {
             "enum": [
               "usb-hid",
+              "usb-audio",
               "hda"
             ],
-            "description": "usb-hid: USB device with a HID control interface. hda: HD Audio codec (onboard audio)."
+            "description": "usb-hid: USB device with a HID control interface. usb-audio: any other USB sound device. hda: HD Audio codec (onboard audio)."
           },
           "vid": {
             "type": "string",

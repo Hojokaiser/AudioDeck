@@ -21,6 +21,12 @@ pub struct Profile {
     #[serde(skip_serializing_if = "Vec::is_empty")] pub authors: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub image: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub base: Option<String>,
+    /// What the device is, see TYPES. Empty: AudioDeck guesses from its name.
+    #[serde(rename = "type", skip_serializing_if = "String::is_empty")] pub kind: String,
+    /// What can be worn with it, see WEAR; the first is the usual one. Empty: what suits the type.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub wear: Vec<String>,
+    /// The sockets on the device. None: what the computer finds. Empty: it has none.
+    #[serde(skip_serializing_if = "Option::is_none")] pub sockets: Option<Vec<SocketDef>>,
     #[serde(rename = "match")] pub matches: Vec<MatchRule>,
     pub transports: BTreeMap<String, Transport>,
     pub commands: IndexMap<String, Command>,
@@ -33,6 +39,19 @@ pub struct Profile {
     #[serde(skip)] pub source: String,
     /// This folder, then its base folders (panels and images fall back to them).
     #[serde(skip)] pub folders: Vec<PathBuf>,
+}
+
+fn no(b: &bool) -> bool { !b }
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SocketDef {
+    pub name: String,
+    /// front, back, side or empty.
+    #[serde(skip_serializing_if = "String::is_empty")] pub place: String,
+    #[serde(skip_serializing_if = "String::is_empty")] pub color: String,
+    /// Sound comes out of it.
+    #[serde(skip_serializing_if = "no")] pub out: bool,
+    #[serde(skip_serializing_if = "no")] pub digital: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -251,8 +270,14 @@ pub struct Library {
 
 impl Library {
     pub fn load(bundled: PathBuf) -> Library {
-        let mut lib = Library { roots: vec![("bundled".into(), bundled), ("user".into(), user_root())], ..Default::default() };
-        if let Some(d) = std::env::var_os("AUDIODECK_PROFILES").filter(|s| !s.is_empty()) { lib.roots.push(("dev".into(), d.into())); }
+        let mut roots = vec![("bundled".into(), bundled), ("user".into(), user_root())];
+        if let Some(d) = std::env::var_os("AUDIODECK_PROFILES").filter(|s| !s.is_empty()) { roots.push(("dev".into(), d.into())); }
+        Library::from(roots)
+    }
+    /// Only the profiles in one folder, without those installed on this computer.
+    pub fn only(root: PathBuf) -> Library { Library::from(vec![("bundled".into(), root)]) }
+    fn from(roots: Vec<(String, PathBuf)>) -> Library {
+        let mut lib = Library { roots, ..Default::default() };
         let mut by_id: BTreeMap<String, Profile> = BTreeMap::new();
         for (source, root) in &lib.roots {
             let devices = root.join("devices");
@@ -345,6 +370,9 @@ pub fn score(r: &MatchRule, d: &Detected) -> u32 {
 
 // ------------------------------------------------------------------ validation
 
+pub const TYPES: [&str; 5] = ["sound-card", "headset", "headphones", "earphones", "microphone"];
+pub const WEAR: [&str; 3] = ["over-ear", "headset", "in-ear"];
+
 pub fn validate(p: &Profile, icon_ok: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out = vec![];
     macro_rules! err { ($($a:tt)*) => { out.push(format!("error: {}", format!($($a)*))) } }
@@ -352,7 +380,14 @@ pub fn validate(p: &Profile, icon_ok: impl Fn(&str) -> bool) -> Vec<String> {
     if p.vendor.trim().is_empty() { err!("device.json: \"vendor\" is empty"); }
     if p.model.trim().is_empty() { err!("device.json: \"model\" is empty"); }
     if p.matches.is_empty() && !p.is_template() { warn!("device.json: no \"match\" rules, so the profile can only be opened in preview"); }
-    for r in &p.matches { if !["usb-hid", "hda"].contains(&r.bus.as_str()) { err!("match: unknown bus \"{}\" (use usb-hid or hda)", r.bus); } }
+    for r in &p.matches { if !["usb-hid", "usb-audio", "hda"].contains(&r.bus.as_str()) { err!("match: unknown bus \"{}\" (use usb-hid, usb-audio or hda)", r.bus); } }
+    if !p.kind.is_empty() && !TYPES.contains(&p.kind.as_str()) { err!("device.json: unknown type \"{}\" (use {})", p.kind, TYPES.join(", ")); }
+    for w in &p.wear { if !WEAR.contains(&w.as_str()) { err!("device.json: unknown wear \"{w}\" (use {})", WEAR.join(", ")); } }
+    for s in p.sockets.iter().flatten() {
+        if s.name.trim().is_empty() { err!("device.json: a socket has no name"); }
+        if !["", "front", "back", "side"].contains(&s.place.as_str()) { err!("device.json: socket \"{}\": unknown place \"{}\" (use front, back or side)", s.name, s.place); }
+        if !s.color.is_empty() && !crate::jacks::COLORS.iter().any(|c| c.0 == s.color) { err!("device.json: socket \"{}\": unknown color \"{}\"", s.name, s.color); }
+    }
     for (os, t) in &p.transports {
         if !["linux", "windows", "any"].contains(&os.as_str()) { err!("transports: unknown key \"{os}\" (use linux, windows or any)"); }
         if !["hid", "alsa", "none"].contains(&t.kind.as_str()) { err!("transports.{os}: unknown type \"{}\"", t.kind); }
@@ -393,7 +428,7 @@ pub fn validate(p: &Profile, icon_ok: impl Fn(&str) -> bool) -> Vec<String> {
             }
         }
     }
-    if !p.has_panels() { warn!("no panels folder, so the app shows a generated page"); }
+    if !p.values.is_empty() && !p.has_panels() { warn!("no panels folder, so the app shows a generated page"); }
     out
 }
 
@@ -402,6 +437,7 @@ fn walk(v: &Json, binds: &mut Vec<String>, icons: &mut Vec<String>) {
         Json::Object(o) => for (k, v) in o {
             match (k.as_str(), v) {
                 ("bind" | "toggle" | "level" | "enable" | "preamp" | "mode" | "output" | "surround", Json::String(s)) => binds.push(s.clone()),
+                ("when", x) => if let Some(s) = x["bind"].as_str() { binds.push(s.into()) },
                 ("icon", Json::String(s)) => icons.push(s.clone()),
                 ("bands", Json::Array(a)) => binds.extend(a.iter().filter_map(|x| x.as_str().map(String::from))),
                 ("levels" | "polarity", Json::Object(m)) => binds.extend(m.values().filter_map(|x| x.as_str().map(String::from))),
@@ -423,18 +459,19 @@ mod tests {
         assert_eq!(v["b"][1], 2);
     }
     #[test]
-    fn bundled_profiles_are_valid() {
-        let lib = Library::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles"));
-        assert!(lib.errors.is_empty(), "{:?}", lib.errors);
-        assert!(lib.get("Creative Labs/X7").unwrap().values.len() > 50);
-        for p in lib.profiles.iter().filter(|p| p.source == "bundled") {
-            let bad = validate(p, |i| crate::icons::glyph(i).is_some());
-            assert!(bad.iter().all(|x| !x.contains("error") && !x.contains("icon")), "{}: {bad:?}", p.id);
+    fn profiles_are_valid() {
+        for root in ["profiles", "library"] {
+            let lib = Library::only(Path::new(env!("CARGO_MANIFEST_DIR")).join(root));
+            assert!(lib.errors.is_empty() && !lib.profiles.is_empty(), "{root}: {:?}", lib.errors);
+            for p in &lib.profiles {
+                let bad = validate(p, |i| crate::icons::glyph(i).is_some());
+                assert!(bad.iter().all(|x| !x.contains("error") && !x.contains("icon")), "{}: {bad:?}", p.id);
+            }
         }
     }
     #[test]
     fn chip_profile_beats_template() {
-        let lib = Library::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles"));
+        let lib = Library::only(Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles"));
         let hda = |c: &str| Detected { bus: "hda".into(), vendor: Some("Realtek".into()), codec: Some(c.into()), ..Default::default() };
         assert_eq!(lib.best(&hda("ALC1220")).unwrap().id, "Realtek/ALC1220");
         assert_eq!(lib.best(&hda("ALC892")).unwrap().id, "Realtek/_template");

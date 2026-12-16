@@ -10,11 +10,71 @@ use std::fmt::Write;
 pub const BANDS: [f32; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
 pub const BAND_LABELS: [&str; 10] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
 
+/// The shape of one equalizer band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Filter { #[default] Peak, LowShelf, HighShelf, LowPass, HighPass, Notch, BandPass }
+impl Filter {
+    pub const ALL: [Filter; 7] = [Filter::Peak, Filter::LowShelf, Filter::HighShelf, Filter::LowPass, Filter::HighPass, Filter::Notch, Filter::BandPass];
+    pub fn name(self) -> &'static str {
+        match self { Filter::Peak => "Bell", Filter::LowShelf => "Low shelf", Filter::HighShelf => "High shelf", Filter::LowPass => "Low pass", Filter::HighPass => "High pass", Filter::Notch => "Notch", Filter::BandPass => "Band pass" }
+    }
+    fn pipewire(self) -> &'static str {
+        match self { Filter::Peak => "bq_peaking", Filter::LowShelf => "bq_lowshelf", Filter::HighShelf => "bq_highshelf", Filter::LowPass => "bq_lowpass", Filter::HighPass => "bq_highpass", Filter::Notch => "bq_notch", Filter::BandPass => "bq_bandpass" }
+    }
+    fn apo(self) -> &'static str { match self { Filter::Peak => "PK", Filter::LowShelf => "LSC", Filter::HighShelf => "HSC", Filter::LowPass => "LPQ", Filter::HighPass => "HPQ", Filter::Notch => "NO", Filter::BandPass => "BP" } }
+    /// Whether the band has a gain: the others only cut.
+    pub fn gain(self) -> bool { matches!(self, Filter::Peak | Filter::LowShelf | Filter::HighShelf) }
+}
+
+/// One band of the expert equalizer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Band { pub on: bool, pub filter: Filter, pub freq: f32, pub gain: f32, pub q: f32 }
+impl Default for Band { fn default() -> Self { Band { on: true, filter: Filter::Peak, freq: 1000.0, gain: 0.0, q: 1.0 } } }
+impl Band {
+    /// What the band does at a frequency, in dB (the standard "cookbook" filters at 48 kHz, as PipeWire and Equalizer APO make them).
+    pub fn response(&self, f: f32) -> f32 {
+        if !self.on { return 0.0; }
+        let rate = 48000.0f64;
+        let w0 = 2.0 * std::f64::consts::PI * (self.freq as f64).clamp(10.0, 23000.0) / rate;
+        let (cs, sn) = (w0.cos(), w0.sin());
+        let alpha = sn / (2.0 * (self.q as f64).max(0.05));
+        let a = 10f64.powf(self.gain as f64 / 40.0);
+        let sa = 2.0 * a.sqrt() * alpha;
+        let (b0, b1, b2, a0, a1, a2) = match self.filter {
+            Filter::Peak => (1.0 + alpha * a, -2.0 * cs, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * cs, 1.0 - alpha / a),
+            Filter::LowShelf => (a * ((a + 1.0) - (a - 1.0) * cs + sa), 2.0 * a * ((a - 1.0) - (a + 1.0) * cs), a * ((a + 1.0) - (a - 1.0) * cs - sa), (a + 1.0) + (a - 1.0) * cs + sa, -2.0 * ((a - 1.0) + (a + 1.0) * cs), (a + 1.0) + (a - 1.0) * cs - sa),
+            Filter::HighShelf => (a * ((a + 1.0) + (a - 1.0) * cs + sa), -2.0 * a * ((a - 1.0) + (a + 1.0) * cs), a * ((a + 1.0) + (a - 1.0) * cs - sa), (a + 1.0) - (a - 1.0) * cs + sa, 2.0 * ((a - 1.0) - (a + 1.0) * cs), (a + 1.0) - (a - 1.0) * cs - sa),
+            Filter::LowPass => ((1.0 - cs) / 2.0, 1.0 - cs, (1.0 - cs) / 2.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
+            Filter::HighPass => ((1.0 + cs) / 2.0, -(1.0 + cs), (1.0 + cs) / 2.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
+            Filter::Notch => (1.0, -2.0 * cs, 1.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
+            Filter::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
+        };
+        let w = 2.0 * std::f64::consts::PI * f as f64 / rate;
+        let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
+        let num = (b0 + b1 * c1 + b2 * c2).powi(2) + (b1 * s1 + b2 * s2).powi(2);
+        let den = (a0 + a1 * c1 + a2 * c2).powi(2) + (a1 * s1 + a2 * s2).powi(2);
+        (10.0 * (num / den).max(1e-12).log10()) as f32
+    }
+}
+
+/// Where a speaker stands, in metres from the listener: x to the right, y to the front.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Spot { pub x: f32, pub y: f32 }
+impl Spot { pub fn distance(self) -> f32 { (self.x * self.x + self.y * self.y).sqrt().max(0.1) } }
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Chain {
     pub on: bool,
     pub bands: [f32; 10],
+    /// The expert equalizer: any number of bands of any shape, used instead of `bands`.
+    pub expert: bool,
+    pub custom: Vec<Band>,
+    /// The room: each speaker's place by channel name; nearer speakers are delayed and turned down, so all arrive at once and equally loud.
+    pub room: bool,
+    pub spots: BTreeMap<String, Spot>,
     /// Extra bass and clarity in dB (0 = off).
     pub bass: f32,
     pub treble: f32,
@@ -24,15 +84,30 @@ pub struct Chain {
     /// Microphones: silence anything below this level in dB (-90 = off).
     pub gate: f32,
 }
-impl Default for Chain { fn default() -> Self { Chain { on: false, bands: [0.0; 10], bass: 0.0, treble: 0.0, preamp: 0.0, low_cut: 0.0, gate: -90.0 } } }
+impl Default for Chain { fn default() -> Self { Chain { on: false, bands: [0.0; 10], expert: false, custom: vec![], room: false, spots: BTreeMap::new(), bass: 0.0, treble: 0.0, preamp: 0.0, low_cut: 0.0, gate: -90.0 } } }
 
 impl Chain {
     /// Lower the signal by the largest boost, so effects can't distort.
     pub fn headroom(&self) -> f32 {
-        let eq = self.bands.iter().copied().fold(0.0, f32::max);
+        let eq = if self.expert { (0..60).map(|i| self.curve(20.0 * 1000f32.powf(i as f32 / 59.0))).fold(0.0, f32::max) } else { self.bands.iter().copied().fold(0.0, f32::max) };
         -(eq + self.bass.max(0.0).max(self.treble.max(0.0)))
     }
     fn gain(&self) -> f32 { self.preamp + self.headroom() }
+    /// The expert equalizer's sum at a frequency, in dB.
+    pub fn curve(&self, f: f32) -> f32 { self.custom.iter().map(|b| b.response(f)).sum() }
+    /// The bands as the sound engine gets them: the ten fixed ones, or the expert ones that are on.
+    fn filters(&self) -> Vec<Band> {
+        if self.expert { return self.custom.iter().filter(|b| b.on).copied().collect(); }
+        BANDS.iter().zip(self.bands).map(|(f, g)| Band { on: true, filter: Filter::Peak, freq: *f, gain: g, q: 1.41 }).collect()
+    }
+    /// Delay in seconds and level in dB for each channel, from where its speaker stands.
+    pub fn placed(&self, channels: &[String]) -> Vec<(f32, f32)> {
+        if !self.room { return vec![(0.0, 0.0); channels.len()]; }
+        let far = channels.iter().filter_map(|c| self.spots.get(c)).map(|s| s.distance()).fold(0.0, f32::max);
+        channels.iter().map(|c| self.spots.get(c).map_or((0.0, 0.0), |s| ((far - s.distance()) / 343.0, 20.0 * (s.distance() / far).log10()))).collect()
+    }
+    /// What only a restart of the filters can change: the bands' shapes and number, and the room on or off.
+    pub fn shape(&self) -> (bool, Vec<Filter>, bool) { (self.expert, self.filters().iter().map(|b| b.filter).collect(), self.room) }
 }
 
 /// Chains by endpoint (see `key`).
@@ -58,40 +133,66 @@ pub const PRESETS: &[(&str, [f32; 10])] = &[
     ("Late night", [-4.0, -3.0, -1.0, 0.5, 2.0, 2.5, 2.0, 1.0, 0.0, -1.0]),
 ];
 
+/// How the effects of an endpoint are called in the sound server.
+#[cfg(target_os = "linux")]
+pub fn tag(e: &Endpoint) -> String { format!("audiodeck-{}", slug(&key(e))) }
 fn slug(key: &str) -> String { key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect() }
 fn lin(db: f32) -> f32 { 10f32.powf(db / 20.0) }
 
-/// Filter controls by "node:Control" name.
-fn controls(c: &Chain, dir: Dir) -> Vec<(String, f32)> {
-    let mut v = vec![("pre:Mult".to_string(), lin(c.gain()))];
-    if dir == Dir::In {
-        v.push(("cut:Freq".into(), if c.low_cut > 0.0 { c.low_cut } else { 5.0 }));
-        let open = if c.gate > -90.0 { lin(c.gate) } else { 0.0 };
-        v.push(("gate:Open Threshold".into(), open));
-        v.push(("gate:Close Threshold".into(), open * 0.7));
+/// Filter controls by "node:Control" name, for channel `n` of `names`.
+fn controls(c: &Chain, dir: Dir, names: &[String]) -> Vec<(String, f32)> {
+    let placed = c.placed(names);
+    let mut v = vec![];
+    for (n, (delay, level)) in placed.iter().enumerate() {
+        v.push((format!("pre_{n}:Mult"), lin(c.gain() + level)));
+        if dir == Dir::In {
+            v.push((format!("cut_{n}:Freq"), if c.low_cut > 0.0 { c.low_cut } else { 5.0 }));
+            let open = if c.gate > -90.0 { lin(c.gate) } else { 0.0 };
+            v.push((format!("gate_{n}:Open Threshold"), open));
+            v.push((format!("gate_{n}:Close Threshold"), open * 0.7));
+        }
+        v.push((format!("bass_{n}:Gain"), c.bass));
+        for (i, b) in c.filters().iter().enumerate() {
+            v.push((format!("eq{i}_{n}:Freq"), b.freq));
+            v.push((format!("eq{i}_{n}:Q"), b.q));
+            if b.filter.gain() { v.push((format!("eq{i}_{n}:Gain"), b.gain)); }
+        }
+        v.push((format!("treble_{n}:Gain"), c.treble));
+        if c.room { v.push((format!("room_{n}:Delay (s)"), *delay)); }
     }
-    v.push(("bass:Gain".into(), c.bass));
-    for (i, g) in c.bands.iter().enumerate() { v.push((format!("eq{i}:Gain"), *g)); }
-    v.push(("treble:Gain".into(), c.treble));
     v
 }
 
-/// The filter graph is written for one channel; PipeWire repeats it for every channel of the card, so 5.1 works too.
+/// Channel names as the room knows them ("Front left").
+fn channel_names(e: &Endpoint) -> Vec<String> { if e.channels.is_empty() { vec!["Mono".into()] } else { e.channels.iter().map(|c| c.0.clone()).collect() } }
+
+/// The filter graph has one chain per channel, so each speaker can get its own delay and level.
 fn pipewire_module(e: &Endpoint, c: &Chain) -> String {
     let name = slug(&key(e));
-    let ctl = controls(c, e.dir);
+    let names = channel_names(e);
+    let ctl = controls(c, e.dir, &names);
     let get = |k: &str| ctl.iter().find(|x| x.0 == k).map_or(0.0, |x| x.1);
-    let mut nodes = vec![format!("{{ type = builtin name = pre label = linear control = {{ \"Mult\" = {:.6} \"Add\" = 0.0 }} }}", get("pre:Mult"))];
-    if e.dir == Dir::In {
-        nodes.push(format!("{{ type = builtin name = cut label = bq_highpass control = {{ \"Freq\" = {:.1} \"Q\" = 0.707 }} }}", get("cut:Freq")));
-        nodes.push(format!("{{ type = builtin name = gate label = noisegate control = {{ \"Open Threshold\" = {:.6} \"Close Threshold\" = {:.6} \"Attack (s)\" = 0.005 \"Hold (s)\" = 0.15 \"Release (s)\" = 0.1 }} }}",
-            get("gate:Open Threshold"), get("gate:Close Threshold")));
+    let (mut nodes, mut links, mut ins, mut outs) = (vec![], String::new(), vec![], vec![]);
+    for n in 0..names.len() {
+        let mut chain = vec![format!("{{ type = builtin name = pre_{n} label = linear control = {{ \"Mult\" = {:.6} \"Add\" = 0.0 }} }}", get(&format!("pre_{n}:Mult")))];
+        if e.dir == Dir::In {
+            chain.push(format!("{{ type = builtin name = cut_{n} label = bq_highpass control = {{ \"Freq\" = {:.1} \"Q\" = 0.707 }} }}", get(&format!("cut_{n}:Freq"))));
+            chain.push(format!("{{ type = builtin name = gate_{n} label = noisegate control = {{ \"Open Threshold\" = {:.6} \"Close Threshold\" = {:.6} \"Attack (s)\" = 0.005 \"Hold (s)\" = 0.15 \"Release (s)\" = 0.1 }} }}",
+                get(&format!("gate_{n}:Open Threshold")), get(&format!("gate_{n}:Close Threshold"))));
+        }
+        chain.push(format!("{{ type = builtin name = bass_{n} label = bq_lowshelf control = {{ \"Freq\" = 110.0 \"Q\" = 0.707 \"Gain\" = {:.2} }} }}", c.bass));
+        for (i, b) in c.filters().iter().enumerate() {
+            let gain = if b.filter.gain() { format!(" \"Gain\" = {:.2}", b.gain) } else { String::new() };
+            chain.push(format!("{{ type = builtin name = eq{i}_{n} label = {} control = {{ \"Freq\" = {:.1} \"Q\" = {:.3}{gain} }} }}", b.filter.pipewire(), b.freq, b.q));
+        }
+        chain.push(format!("{{ type = builtin name = treble_{n} label = bq_highshelf control = {{ \"Freq\" = 6000.0 \"Q\" = 0.707 \"Gain\" = {:.2} }} }}", c.treble));
+        if c.room { chain.push(format!("{{ type = builtin name = room_{n} label = delay config = {{ \"max-delay\" = 0.1 }} control = {{ \"Delay (s)\" = {:.6} }} }}", get(&format!("room_{n}:Delay (s)")))); }
+        let ids: Vec<&str> = chain.iter().filter_map(|x| x.split("name = ").nth(1)?.split(' ').next()).collect();
+        for w in ids.windows(2) { links.push_str(&format!("          {{ output = \"{}:Out\" input = \"{}:In\" }}\n", w[0], w[1])); }
+        ins.push(format!("\"{}:In\"", ids[0]));
+        outs.push(format!("\"{}:Out\"", ids[ids.len() - 1]));
+        nodes.extend(chain);
     }
-    nodes.push(format!("{{ type = builtin name = bass label = bq_lowshelf control = {{ \"Freq\" = 110.0 \"Q\" = 0.707 \"Gain\" = {:.2} }} }}", c.bass));
-    for (i, f) in BANDS.iter().enumerate() { nodes.push(format!("{{ type = builtin name = eq{i} label = bq_peaking control = {{ \"Freq\" = {f:.1} \"Q\" = 1.41 \"Gain\" = {:.2} }} }}", c.bands[i])); }
-    nodes.push(format!("{{ type = builtin name = treble label = bq_highshelf control = {{ \"Freq\" = 6000.0 \"Q\" = 0.707 \"Gain\" = {:.2} }} }}", c.treble));
-    let names: Vec<&str> = nodes.iter().filter_map(|n| n.split("name = ").nth(1)?.split(' ').next()).collect();
-    let links: String = names.windows(2).map(|w| format!("          {{ output = \"{}:Out\" input = \"{}:In\" }}\n", w[0], w[1])).collect();
     let layout = if e.layout.trim().is_empty() { match e.channels.len() { 1 => "[ MONO ]".into(), _ => "[ FL FR ]".into() } } else { e.layout.clone() };
     let smart = format!("filter.smart = true filter.smart.name = \"audiodeck-{name}\" filter.smart.target = {{ node.name = \"{}\" }}", e.id);
     let label = e.name.replace(['"', '\\'], "");
@@ -99,9 +200,14 @@ fn pipewire_module(e: &Endpoint, c: &Chain) -> String {
         Dir::Out => (format!("node.name = \"effect_input.audiodeck-{name}\" media.class = Audio/Sink {smart}"), format!("node.name = \"effect_output.audiodeck-{name}\" node.passive = true")),
         Dir::In => (format!("node.name = \"effect_input.audiodeck-{name}\" node.passive = true"), format!("node.name = \"effect_output.audiodeck-{name}\" media.class = Audio/Source {smart}")),
     };
-    format!("  {{ name = libpipewire-module-filter-chain\n    args = {{\n      node.description = \"AudioDeck · {label}\"\n      media.name = \"AudioDeck · {label}\"\n      filter.graph = {{\n        nodes = [\n          {}\n        ]\n        links = [\n{links}        ]\n      }}\n      audio.channels = {}\n      audio.position = {layout}\n      capture.props = {{ {cap} }}\n      playback.props = {{ {play} }}\n    }}\n  }}\n",
-        nodes.join("\n          "), e.channels.len().max(1))
+    format!("  {{ name = libpipewire-module-filter-chain\n    args = {{\n      node.description = \"AudioDeck · {label}\"\n      media.name = \"AudioDeck · {label}\"\n      filter.graph = {{\n        nodes = [\n          {}\n        ]\n        links = [\n{links}        ]\n        inputs = [ {} ]\n        outputs = [ {} ]\n      }}\n      audio.channels = {}\n      audio.position = {layout}\n      capture.props = {{ {cap} }}\n      playback.props = {{ {play} }}\n    }}\n  }}\n",
+        nodes.join("\n          "), ins.join(" "), outs.join(" "), names.len())
 }
+
+/// More modules for the same helper: the Wi-Fi streaming devices. Set by the window, read when the helper's settings are written.
+static EXTRA: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+pub fn set_extra(modules: String) -> bool { let mut e = EXTRA.lock().unwrap(); let changed = *e != modules; *e = modules; changed }
+fn extra() -> String { EXTRA.lock().unwrap().clone() }
 
 pub fn pipewire_config(active: &[(&Endpoint, &Chain)]) -> String {
     let mut s = String::from("# Written by AudioDeck: the equalizer and effects you switched on. Changes are overwritten.\n\
@@ -109,6 +215,7 @@ context.properties = { log.level = 0 }\n\
 context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }\n\
 context.modules = [\n  { name = libpipewire-module-rt args = { nice.level = -11 } flags = [ ifexists nofail ] }\n  { name = libpipewire-module-protocol-native }\n  { name = libpipewire-module-client-node }\n  { name = libpipewire-module-adapter }\n");
     for (e, c) in active { s.push_str(&pipewire_module(e, c)); }
+    s.push_str(&extra());
     s.push_str("]\n");
     s
 }
@@ -118,11 +225,23 @@ pub fn apo_config(active: &[(&Endpoint, &Chain)]) -> String {
     let mut s = String::from("# Written by AudioDeck: the equalizer and effects you switched on. Changes are overwritten.\r\n");
     for (e, c) in active {
         let guid = e.id.rsplit_once('.').map_or(&*e.id, |x| x.1);
-        let _ = write!(s, "\r\n# {}\r\nDevice: {guid}\r\nPreamp: {:.1} dB\r\n", e.name, c.gain());
+        let _ = write!(s, "\r\n# {}\r\nDevice: {guid}\r\nChannel: all\r\nPreamp: {:.1} dB\r\n", e.name, c.gain());
         if e.dir == Dir::In && c.low_cut > 0.0 { let _ = write!(s, "Filter: ON HP Fc {:.0} Hz\r\n", c.low_cut); }
         if c.bass != 0.0 { let _ = write!(s, "Filter: ON LSC 12 dB Fc 110 Hz Gain {:.1} dB\r\n", c.bass); }
-        for (f, g) in BANDS.iter().zip(c.bands) { if g != 0.0 { let _ = write!(s, "Filter: ON PK Fc {f:.0} Hz Gain {g:.1} dB Q 1.41\r\n"); } }
+        for b in c.filters() {
+            if b.filter.gain() && b.gain == 0.0 { continue; }
+            let gain = if b.filter.gain() { format!(" Gain {:.1} dB", b.gain) } else { String::new() };
+            let _ = write!(s, "Filter: ON {} Fc {:.0} Hz{gain} Q {:.2}\r\n", b.filter.apo(), b.freq, b.q);
+        }
         if c.treble != 0.0 { let _ = write!(s, "Filter: ON HSC 12 dB Fc 6000 Hz Gain {:.1} dB\r\n", c.treble); }
+        // the room: Equalizer APO names channels by number, in the device's order
+        if c.room {
+            for (n, (delay, level)) in c.placed(&channel_names(e)).into_iter().enumerate() {
+                if delay == 0.0 && level == 0.0 { continue; }
+                let _ = write!(s, "Channel: {}\r\nDelay: {:.2} ms\r\nPreamp: {level:.1} dB\r\n", n + 1, delay * 1000.0);
+            }
+            s.push_str("Channel: all\r\n");
+        }
     }
     s.push_str("\r\nDevice: all\r\n");
     s
@@ -166,7 +285,7 @@ mod imp {
 
     /// Outside a Flatpak: a systemd user service.
     fn service(active: &[(&Endpoint, &Chain)]) -> Result<(), String> {
-        if active.is_empty() {
+        if active.is_empty() && extra().is_empty() {
             if !unit().exists() && !conf().exists() { return Ok(()); }
             ok("systemctl", &["--user", "disable", "--now", UNIT]);
             let _ = std::fs::remove_file(unit());
@@ -195,6 +314,10 @@ mod imp {
         fn lock_file() -> PathBuf { conf().with_extension("lock") }
         /// Changes whenever the helper has to restart its filters.
         fn stamp() -> PathBuf { conf().with_extension("stamp") }
+        /// The AudioDeck version the running helper is from. After an update the old helper makes way for the new one, with its newer PipeWire parts.
+        fn helper_version() -> PathBuf { conf().with_extension("version") }
+        const VERSION: &str = env!("AUDIODECK_VERSION");
+        fn current() -> bool { std::fs::read_to_string(helper_version()).is_ok_and(|v| v == VERSION) }
         fn lock() -> Option<std::fs::File> {
             std::fs::create_dir_all(conf().parent()?).ok()?;
             let f = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(lock_file()).ok()?;
@@ -203,14 +326,21 @@ mod imp {
         fn running() -> bool { lock().is_none() }
 
         pub fn apply(active: &[(&Endpoint, &Chain)]) -> Result<(), String> {
-            if active.is_empty() {
+            if active.is_empty() && extra().is_empty() {
                 // the helper ends by itself when its settings are gone
                 if std::fs::remove_file(conf()).is_ok() { login_start(false); }
                 return Ok(());
             }
             let text = pipewire_config(active);
             let was_on = conf().exists();
-            if running() && std::fs::read_to_string(conf()).is_ok_and(|t| t == text) { return Ok(()); }
+            if running() && current() && std::fs::read_to_string(conf()).is_ok_and(|t| t == text) { return Ok(()); }
+            // a helper from before an update runs the PipeWire parts of its own version: it ends when its settings are gone,
+            // and the loop below starts this version's helper
+            if running() && !current() {
+                let _ = std::fs::remove_file(conf());
+                let begin = Instant::now();
+                while running() && begin.elapsed() < Duration::from_secs(5) { std::thread::sleep(Duration::from_millis(200)); }
+            }
             write(conf(), &text)?;
             write(stamp(), &format!("{:?}", std::time::SystemTime::now()))?;
             if !was_on { login_start(true); }
@@ -235,17 +365,34 @@ mod imp {
         /// `audiodeck --effects`
         pub fn helper() -> i32 {
             let Some(_lock) = lock() else { return 0 };
-            while conf().exists() {
+            let _ = std::fs::write(helper_version(), VERSION);
+            let (mut tries, mut last) = (0, None);
+            while conf().exists() && current() {
                 let now = std::fs::read(stamp()).ok();
+                if now != last { tries = 0; last = now.clone(); }
                 let mut c = Command::new(format!("{PIPEWIRE}/bin/pipewire"));
                 c.arg("-c").arg(conf()).env("LD_LIBRARY_PATH", format!("{PIPEWIRE}/lib")).stdin(Stdio::null());
                 unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
                 let Ok(mut child) = c.spawn() else { return 1 };
+                // network devices it should have made; now and then one doesn't come up, and a fresh start brings it
+                let text = std::fs::read_to_string(conf()).unwrap_or_default();
+                let wanted: Vec<String> = text.split("node.name = \"").skip(1).filter_map(|x| x.split('"').next()).filter(|n| n.starts_with("wifi-stream.")).map(|n| format!("\"{n}\"")).collect();
+                let (begin, mut checked) = (Instant::now(), wanted.is_empty());
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
+                    if !checked && begin.elapsed() > Duration::from_secs(8) {
+                        checked = true;
+                        let nodes = crate::system::pipewire_tool("pw-cli").args(["ls", "Node"]).stdin(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+                        if !nodes.is_empty() && !wanted.iter().all(|n| nodes.contains(n.as_str())) && tries < 3 {
+                            tries += 1;
+                            unsafe { libc::kill(child.id() as i32, libc::SIGTERM); }
+                            let _ = child.wait();
+                            break;
+                        }
+                    }
                     // it ends when the sound server restarts: try again until that is back
                     if !matches!(child.try_wait(), Ok(None)) { std::thread::sleep(Duration::from_secs(2)); break; }
-                    if !conf().exists() || std::fs::read(stamp()).ok() != now {
+                    if !conf().exists() || std::fs::read(stamp()).ok() != now || !current() {
                         unsafe { libc::kill(child.id() as i32, libc::SIGTERM); }
                         let _ = child.wait();
                         break;
@@ -278,12 +425,12 @@ mod imp {
     /// Change a running filter without interrupting the sound.
     pub fn tweak(e: &Endpoint, c: &Chain) -> Result<(), String> {
         let side = if e.dir == Dir::Out { "effect_input" } else { "effect_output" };
-        let params: Vec<String> = controls(c, e.dir).iter().map(|(k, v)| format!("\"{k}\" {v:.6}")).collect();
+        let params: Vec<String> = controls(c, e.dir, &channel_names(e)).iter().map(|(k, v)| format!("\"{k}\" {v:.6}")).collect();
         let node = format!("{side}.audiodeck-{}", slug(&key(e)));
         let o = crate::system::pipewire_tool("pw-cli").args(["set-param", &node, "Props", &format!("{{ params = [ {} ] }}", params.join(" "))]).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         if o.status.success() && ![&o.stderr, &o.stdout].iter().any(|t| String::from_utf8_lossy(t).to_lowercase().contains("error")) { Ok(()) } else { Err("The running effect couldn't be changed".into()) }
     }
-    pub fn save(active: &[(&Endpoint, &Chain)]) { if !active.is_empty() { let _ = std::fs::write(conf(), pipewire_config(active)); } }
+    pub fn save(active: &[(&Endpoint, &Chain)]) { if !active.is_empty() || !extra().is_empty() { let _ = std::fs::write(conf(), pipewire_config(active)); } }
 }
 
 // ------------------------------------------------------------------ Windows
@@ -319,21 +466,23 @@ pub use imp::support;
 pub use imp::own::helper;
 
 /// Applies effects on a background thread.
-pub struct Effects { tx: std::sync::mpsc::Sender<(Vec<Endpoint>, Chains)>, pub errors: std::sync::mpsc::Receiver<String> }
+pub struct Effects { tx: std::sync::mpsc::Sender<(Vec<Endpoint>, Chains, String)>, pub errors: std::sync::mpsc::Receiver<String> }
 
 impl Effects {
     pub fn start(wake: impl Fn() + Send + 'static) -> Effects {
-        let (tx, rx) = std::sync::mpsc::channel::<(Vec<Endpoint>, Chains)>();
+        let (tx, rx) = std::sync::mpsc::channel::<(Vec<Endpoint>, Chains, String)>();
         let (etx, errors) = std::sync::mpsc::channel();
         std::thread::Builder::new().name("effects".into()).spawn(move || {
             let mut running: Option<Vec<(Endpoint, Chain)>> = None;
             while let Ok(mut job) = rx.recv() {
                 while let Ok(newer) = rx.try_recv() { job = newer; }
-                let (eps, chains) = job;
+                let (eps, chains, more) = job;
+                // the Wi-Fi streaming devices run in the same helper; a change there restarts it
+                let new_extra = set_extra(more);
                 let want: Vec<(Endpoint, Chain)> = eps.into_iter().filter_map(|e| { let c = chains.get(&key(&e)).filter(|c| c.on)?.clone(); Some((e, c)) }).collect();
                 let refs: Vec<_> = want.iter().map(|(e, c)| (e, c)).collect();
                 // same cards in the same layout: only adjust the running filters
-                let same = running.as_ref().is_some_and(|r| r.len() == want.len() && !r.is_empty() && r.iter().zip(&want).all(|(a, b)| a.0.id == b.0.id && a.0.layout == b.0.layout));
+                let same = !new_extra && running.as_ref().is_some_and(|r| r.len() == want.len() && !r.is_empty() && r.iter().zip(&want).all(|(a, b)| a.0.id == b.0.id && a.0.layout == b.0.layout && a.1.shape() == b.1.shape()));
                 let mut done = false;
                 if same {
                     let old = running.as_ref().unwrap();
@@ -346,13 +495,13 @@ impl Effects {
         }).expect("thread");
         Effects { tx, errors }
     }
-    pub fn set(&self, endpoints: Vec<Endpoint>, chains: Chains) { let _ = self.tx.send((endpoints, chains)); }
+    pub fn set(&self, endpoints: Vec<Endpoint>, chains: Chains, extra: String) { let _ = self.tx.send((endpoints, chains, extra)); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn ep(dir: Dir) -> Endpoint {
+    pub fn ep(dir: Dir) -> Endpoint {
         Endpoint { id: "{0.0.0.00000000}.{abc}".into(), name: "Speakers".into(), card: String::new(), dir, channels: vec![("L".into(), 1.0), ("R".into(), 1.0)], muted: false, default: true,
             ports: vec![], port: String::new(), formats: vec![], format: String::new(), controls: vec![], layout: "[ FL, FR ]".into(), speakers: vec![] }
     }
@@ -371,7 +520,21 @@ mod tests {
         let mut c = Chain { on: true, ..Default::default() };
         c.bands[5] = 3.0;
         let t = apo_config(&[(&ep(Dir::Out), &c)]);
-        assert!(t.contains("Device: {abc}\r\nPreamp: -3.0 dB\r\nFilter: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.41\r\n"), "{t}");
+        assert!(t.contains("Device: {abc}\r\nChannel: all\r\nPreamp: -3.0 dB\r\nFilter: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.41\r\n"), "{t}");
+    }
+    #[test]
+    fn bands_and_room() {
+        let b = Band { filter: Filter::Peak, freq: 1000.0, gain: 6.0, q: 1.0, on: true };
+        assert!((b.response(1000.0) - 6.0).abs() < 0.05 && b.response(20.0).abs() < 0.1);
+        let lp = Band { filter: Filter::LowPass, freq: 1000.0, q: 0.707, ..Default::default() };
+        assert!((lp.response(1000.0) + 3.0).abs() < 0.1 && lp.response(8000.0) < -30.0);
+        let mut c = Chain { on: true, room: true, ..Default::default() };
+        c.spots.insert("L".into(), Spot { x: -1.0, y: 2.0 * 3f32.sqrt() / 2.0 * 0.0 + 1.0 });
+        c.spots.insert("R".into(), Spot { x: 2.0, y: 2.0 });
+        let p = c.placed(&["L".into(), "R".into()]);
+        assert!(p[0].0 > 0.004 && p[1] == (0.0, 0.0) && p[0].1 < -5.0, "{p:?}");
+        let t = pipewire_config(&[(&ep(Dir::Out), &c)]);
+        assert!(t.contains("room_0") && t.contains("inputs = [ \"pre_0:In\" \"pre_1:In\" ]"), "{t}");
     }
     #[test]
     fn effects_follow_the_card_not_the_mode() {
@@ -382,7 +545,25 @@ mod tests {
     #[test]
     fn config_links_every_node_once() {
         let t = pipewire_config(&[(&ep(Dir::In), &Chain { on: true, ..Default::default() })]);
-        assert_eq!(t.matches("output = \"").count(), 14); // 15 nodes
+        assert_eq!(t.matches("output = \"").count(), 28); // 15 nodes for each of the two channels
         assert_eq!(t.matches('{').count(), t.matches('}').count());
+    }
+}
+
+#[cfg(test)]
+mod live {
+    /// Writes a config with expert bands and the room to OUT, for trying with `pipewire -c`.
+    #[test]
+    #[ignore]
+    fn expert_config() {
+        use super::*;
+        let mut e = tests::ep(Dir::Out);
+        e.id = "audiodeck-test-sink".into();
+        e.channels = vec![("Front left".into(), 1.0), ("Front right".into(), 1.0)];
+        let mut c = Chain { on: true, expert: true, room: true, ..Default::default() };
+        c.custom = vec![Band { filter: Filter::Peak, freq: 62.0, gain: 6.0, q: 1.0, on: true }, Band { filter: Filter::HighPass, freq: 30.0, gain: 0.0, q: 0.7, on: true }, Band { filter: Filter::Notch, freq: 3000.0, gain: 0.0, q: 4.0, on: true }];
+        c.spots.insert("Front left".into(), Spot { x: -1.0, y: 1.0 });
+        c.spots.insert("Front right".into(), Spot { x: 2.0, y: 2.0 });
+        std::fs::write(std::env::var("OUT").unwrap(), pipewire_config(&[(&e, &c)])).unwrap();
     }
 }

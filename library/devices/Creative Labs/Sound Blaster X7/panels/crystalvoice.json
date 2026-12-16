@@ -1,5 +1,5 @@
 {
-  "$schema": "../../../../schema/panel.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/panel.schema.json",
   "title": "CrystalVoice", "icon": "Microphone", "subtitle": "Voice processing for the X7's microphone input.",
   "sections": [
     { "style": "hero", "overline": "Microphone", "title": "CrystalVoice", "icon": "Microphone",
@@ -10,7 +10,7 @@
       { "type": "toggle", "label": "Noise Reduction", "icon": "VolumeOff", "bind": "CvNoiseReduction",
         "description": "Removes steady background noise such as fans" },
       { "type": "effect", "label": "Smart Volume", "icon": "VolumeHigh", "description": "Keeps your voice at an even level",
-        "toggle": "CvSmartVolume", "level": "CvSmartVolumeLevel", "display": "slider" } ] },
+        "toggle": "CvSmartVolume", "level": "CvSmartVolumeLevel" } ] },
     { "title": "Focus", "style": "card", "controls": [
       { "type": "toggle", "label": "Focus", "icon": "Target", "bind": "CvFocus",
         "description": "Only picks up sound from in front of the microphone" },

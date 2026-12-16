@@ -1,6 +1,6 @@
 //! Finds sound hardware: every sound card, plus the USB control (HID) interfaces that belong to them.
 
-use crate::profile::{Library, Profile};
+use crate::profile::{Library, Profile, WEAR};
 use std::sync::Arc;
 
 /// One control interface or sound chip. `bus` is what "match" rules in device.json compare against.
@@ -30,19 +30,28 @@ impl std::fmt::Display for Detected {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Kind { Usb, Headset, BuiltIn, Hdmi, Bluetooth, Microphone, Other }
+pub enum Kind { Usb, Headset, Headphones, Earphones, BuiltIn, Hdmi, Bluetooth, Microphone, Network, Other }
 
 impl Kind {
+    /// From the "type" of a profile.
+    pub fn named(s: &str) -> Option<Kind> { Some(match s { "sound-card" => Kind::Usb, "headset" => Kind::Headset, "headphones" => Kind::Headphones, "earphones" => Kind::Earphones, "microphone" => Kind::Microphone, _ => return None }) }
+    pub fn type_name(self) -> &'static str { match self { Kind::Headset => "headset", Kind::Headphones => "headphones", Kind::Earphones => "earphones", Kind::Microphone => "microphone", _ => "sound-card" } }
+    /// The device itself sits on or in your ears.
+    pub fn worn(self) -> bool { matches!(self, Kind::Headset | Kind::Headphones | Kind::Earphones) }
+    /// What can be worn with such a device. Anything can be plugged into a sound card; a headset can at most lose its microphone.
+    pub fn wear(self) -> &'static [&'static str] {
+        match self { Kind::Headset => &["headset", "over-ear"], Kind::Headphones => &["over-ear"], Kind::Earphones => &["in-ear"], Kind::Microphone => &[], _ => &["over-ear", "headset", "in-ear"] }
+    }
     pub fn icon(self) -> &'static str {
         match self {
-            Kind::Usb => "SpeakerWireless", Kind::Headset => "Headset", Kind::BuiltIn => "ExpansionCardVariant", Kind::Hdmi => "Television",
-            Kind::Bluetooth => "Bluetooth", Kind::Microphone => "Microphone", Kind::Other => "Speaker",
+            Kind::Usb => "SpeakerWireless", Kind::Headset => "Headset", Kind::Headphones | Kind::Earphones => "Headphones", Kind::BuiltIn => "ExpansionCardVariant", Kind::Hdmi => "Television",
+            Kind::Bluetooth => "Bluetooth", Kind::Microphone => "Microphone", Kind::Network => "Wifi", Kind::Other => "Speaker",
         }
     }
     pub fn describe(self) -> &'static str {
         match self {
-            Kind::Usb => "USB sound device", Kind::Headset => "Headset", Kind::BuiltIn => "Built-in sound", Kind::Hdmi => "Sound through your monitor or TV",
-            Kind::Bluetooth => "Bluetooth audio", Kind::Microphone => "Microphone", Kind::Other => "Sound device",
+            Kind::Usb => "USB sound device", Kind::Headset => "Headset", Kind::Headphones => "Headphones", Kind::Earphones => "Earphones", Kind::BuiltIn => "Built-in sound", Kind::Hdmi => "Sound through your monitor or TV",
+            Kind::Bluetooth => "Bluetooth audio", Kind::Microphone => "Microphone", Kind::Network => "Wi-Fi streaming", Kind::Other => "Sound device",
         }
     }
 }
@@ -61,11 +70,29 @@ pub struct Device {
     pub chip: Option<Detected>,
     pub profile: Option<Arc<Profile>>,
     pub preview: bool,
+    /// What the user said about a device that has no profile of its own to write in.
+    pub about: Option<About>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct About { #[serde(rename = "type")] pub kind: String, pub wear: Vec<String>, pub sockets: Option<Vec<crate::profile::SocketDef>>, pub name: String }
+
 impl Device {
+    /// What can be worn with this device, the usual one first: as its profile says, else by its kind.
+    pub fn wear(&self) -> Vec<&str> {
+        let own: Vec<&str> = self.about.iter().flat_map(|a| &a.wear).chain(self.profile.iter().filter(|_| self.about.is_none()).flat_map(|p| &p.wear)).map(String::as_str).filter(|w| WEAR.contains(w)).collect();
+        if own.is_empty() { self.kind.wear().to_vec() } else { own }
+    }
+    /// The sockets someone described, if any.
+    pub fn sockets(&self) -> Option<&[crate::profile::SocketDef]> { self.about.as_ref().and_then(|a| a.sockets.as_deref()).or(self.profile.as_ref().and_then(|p| p.sockets.as_deref())) }
+    pub fn tell(&mut self, a: About) {
+        if let Some(k) = Kind::named(&a.kind) && k.type_name() != self.kind.type_name() { self.kind = k; }
+        if !a.name.trim().is_empty() { self.title = a.name.trim().into(); }
+        self.about = Some(a);
+    }
     pub fn preview(p: &Profile) -> Device {
-        Device { key: format!("preview:{}", p.id), title: p.title(), kind: Kind::Other, alsa_card: None, card: String::new(), hid: None, chip: None, profile: Some(Arc::new(p.clone())), preview: true }
+        Device { key: format!("preview:{}", p.id), title: p.title(), kind: Kind::named(&p.kind).unwrap_or(Kind::Other), alsa_card: None, card: String::new(), hid: None, chip: None, profile: Some(Arc::new(p.clone())), preview: true, about: None }
     }
 }
 
@@ -79,7 +106,10 @@ fn retail_name(vid: &str, pid: &str) -> Option<&'static str> {
 
 fn guess_kind(name: &str) -> Kind {
     let n = name.to_lowercase();
-    if n.contains("headset") || n.contains("headphone") || n.contains("hs70") { Kind::Headset }
+    let has = |l: &[&str]| l.iter().any(|w| n.contains(w));
+    if has(&["earphone", "earbud", "in-ear"]) { Kind::Earphones }
+    else if has(&["headset", "hs70"]) { Kind::Headset }
+    else if n.contains("headphone") { Kind::Headphones }
     else if n.contains("camera") || n.contains("webcam") || n.contains("microphone") || n.ends_with(" mic") { Kind::Microphone }
     else { Kind::Usb }
 }
@@ -100,7 +130,18 @@ fn codec_name(vendor: &str, dev: &str) -> String {
 /// Cards without an ALSA driver (Bluetooth).
 #[cfg(target_os = "linux")]
 pub fn from_cards(cards: &[crate::system::Card]) -> Vec<Device> {
-    cards.iter().filter(|c| c.alsa.is_none() && c.bluetooth).map(|c| Device { key: format!("card:{}", c.id), title: c.name.clone(), kind: Kind::Bluetooth, alsa_card: None, card: c.id.clone(), hid: None, chip: None, profile: None, preview: false }).collect()
+    cards.iter().filter(|c| c.alsa.is_none() && (c.bluetooth || c.network)).map(|c| Device { key: format!("card:{}", c.id), title: c.name.clone(), kind: if c.network { Kind::Network } else { Kind::Bluetooth }, alsa_card: None, card: c.id.clone(), hid: None, chip: None, profile: None, preview: false, about: None }).collect()
+}
+
+/// Network devices in use, listed from the start: the sound server only has them once their connection runs.
+pub fn from_network(targets: &[crate::net::Target], have: &[Device]) -> Vec<Device> {
+    let mut v: Vec<Device> = vec![];
+    for t in targets.iter().filter(|t| t.used != crate::net::Use::Off) {
+        let card = format!("net:{}", t.device_node());
+        if have.iter().chain(&v).any(|d| d.card == card) { continue; }
+        v.push(Device { key: format!("card:{card}"), title: t.device_name(), kind: Kind::Network, alsa_card: None, card, hid: None, chip: None, profile: None, preview: false, about: None });
+    }
+    v
 }
 
 fn attach(lib: &Library, dev: &mut Device, hids: &[Detected], parent: &str) {
@@ -114,9 +155,15 @@ fn attach(lib: &Library, dev: &mut Device, hids: &[Detected], parent: &str) {
         dev.hid = Some((*h).clone());
     }
     if dev.profile.is_none() && let Some(p) = dev.chip.as_ref().and_then(|c| lib.best(c)) {
+        if p.matches.iter().any(|m| m.bus == "usb-audio") { dev.title = p.title(); }
         dev.profile = Some(Arc::new(p.clone()));
     }
+    // "sound card" says nothing new about built-in or HDMI sound
+    if let Some(k) = dev.profile.as_ref().and_then(|p| Kind::named(&p.kind)) && (k != Kind::Usb || dev.kind.type_name() != "sound-card") { dev.kind = k; }
 }
+
+/// A USB sound device without a control interface is still recognised by its ids.
+fn usb_audio(vid: &str, pid: &str, name: &str) -> Option<Detected> { Some(Detected { bus: "usb-audio".into(), vid: Some(vid.to_uppercase()), pid: Some(pid.to_uppercase()), name: name.into(), ..Default::default() }) }
 
 fn unique_keys(mut v: Vec<Device>) -> Vec<Device> {
     for i in 1..v.len() {
@@ -166,10 +213,11 @@ pub fn scan(lib: &Library) -> Vec<Device> {
         let usb = std::fs::read_to_string(format!("{proc_dir}/usbid")).ok();
         let link = std::fs::canonicalize(format!("/sys/class/sound/card{card}/device")).unwrap_or_default();
         let parent = link.file_name().map(|s| s.to_string_lossy().split(':').next().unwrap_or("").to_string()).unwrap_or_default();
-        let mut d = Device { key: format!("card:{}", id.trim()), title: name.clone(), kind: Kind::Other, alsa_card: Some(card), card: String::new(), hid: None, chip: None, profile: None, preview: false };
+        let mut d = Device { key: format!("card:{}", id.trim()), title: name.clone(), kind: Kind::Other, alsa_card: Some(card), card: String::new(), hid: None, chip: None, profile: None, preview: false, about: None };
         if let Some((vid, pid)) = usb.as_deref().and_then(|u| u.trim().split_once(':')) {
             d.key = format!("usb:{vid}:{pid}");
             d.kind = guess_kind(&name);
+            d.chip = usb_audio(vid, pid, &name);
             if let Some(n) = retail_name(vid, pid) { d.title = n.into(); }
         } else {
             for f in std::fs::read_dir(&proc_dir).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("codec#")) {
@@ -192,10 +240,18 @@ pub fn scan(lib: &Library) -> Vec<Device> {
     unique_keys(out)
 }
 
-/// Names of the monitors on an HDMI card, one per socket (empty: nothing connected).
+/// Names of the monitors on an HDMI card, one per socket (empty: nothing connected). Two of the same model get a number.
 #[cfg(target_os = "linux")]
 pub fn monitor_names(card: u32) -> Vec<String> {
-    (0..64).map_while(|n| std::fs::read_to_string(format!("/proc/asound/card{card}/eld#0.{n}")).ok()).filter_map(|t| monitor(&t)).collect()
+    (0..64).map_while(|n| std::fs::read_to_string(format!("/proc/asound/card{card}/eld#0.{n}")).ok()).filter_map(|t| monitor(&t)).collect::<Vec<_>>().number()
+}
+#[cfg(target_os = "linux")]
+trait Number { fn number(self) -> Self; }
+#[cfg(target_os = "linux")]
+impl Number for Vec<String> {
+    fn number(self) -> Self {
+        self.iter().enumerate().map(|(i, n)| if n.is_empty() || self.iter().filter(|x| *x == n).count() < 2 { n.clone() } else { format!("{n} ({})", self[..=i].iter().filter(|x| *x == n).count()) }).collect()
+    }
 }
 /// A socket can carry several chained screens; only the first one counts as the socket itself.
 #[cfg(target_os = "linux")]
@@ -229,12 +285,13 @@ pub fn scan_from(lib: &Library, cards: &[crate::system::Card]) -> Vec<Device> {
     for c in cards {
         let hw = c.hardware.to_uppercase();
         let part = |tag: &str| hw.find(tag).and_then(|i| hw.get(i + tag.len()..i + tag.len() + 4)).map(String::from);
-        let mut d = Device { key: format!("card:{}", c.id), title: c.name.clone(), kind: Kind::Other, alsa_card: None, card: c.id.clone(), hid: None, chip: None, profile: None, preview: false };
+        let mut d = Device { key: format!("card:{}", c.id), title: c.name.clone(), kind: Kind::Other, alsa_card: None, card: c.id.clone(), hid: None, chip: None, profile: None, preview: false, about: None };
         let mut parent = String::new();
         if let (Some(v), Some(p)) = (part("VID_"), part("PID_")) {
             parent = format!("{v}:{p}");
             d.key = format!("usb:{}", parent.to_lowercase());
             d.kind = guess_kind(&c.name);
+            d.chip = usb_audio(&v, &p, &c.name);
             if let Some(n) = retail_name(&v, &p) { d.title = n.into(); }
         } else if let (Some(v), Some(dev)) = (part("VEN_"), part("DEV_")) {
             let vendor = vendor_name(&v);
@@ -259,6 +316,16 @@ pub fn scan_from(lib: &Library, cards: &[crate::system::Card]) -> Vec<Device> {
 mod tests {
     use super::*;
     #[test]
+    fn what_can_be_worn() {
+        let dev = |name: &str, p: Option<Profile>| { let mut d = Device::preview(&p.clone().unwrap_or_default()); if p.is_none() { d.profile = None; d.kind = guess_kind(name); } d };
+        assert_eq!(dev("HS70 BLUETOOTH Gaming Headset", None).wear(), ["headset", "over-ear"]);
+        assert_eq!(dev("USB Earphones", None).wear(), ["in-ear"]);
+        assert_eq!(dev("Sound Blaster X7", None).wear().len(), 3);
+        let p = Profile { kind: "headset".into(), wear: vec!["headset".into(), "nonsense".into()], ..Default::default() };
+        let d = dev("", Some(p));
+        assert!(d.kind == Kind::Headset && d.wear() == ["headset"]);
+    }
+    #[test]
     fn realtek_ids_are_model_numbers() {
         assert_eq!(codec_name("Realtek", "0897"), "ALC897");
         assert_eq!(codec_name("Realtek", "1220"), "ALC1220");
@@ -271,9 +338,12 @@ mod tests {
         assert_eq!(monitor("monitor_present\t\t0\ncodec_dev_id\t\t0x1\n"), None);
         assert_eq!(monitor("monitor_present\t\t0\n").as_deref(), Some(""));
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn equal_monitors_get_a_number() { assert_eq!(vec!["Dell".to_string(), "Asus".into(), "Dell".into(), String::new(), String::new()].number(), ["Dell (1)", "Asus", "Dell (2)", "", ""]); }
     #[test]
     fn duplicate_devices_get_their_own_key() {
-        let d = |k: &str| Device { key: k.into(), title: String::new(), kind: Kind::Usb, alsa_card: None, card: String::new(), hid: None, chip: None, profile: None, preview: false };
+        let d = |k: &str| Device { key: k.into(), title: String::new(), kind: Kind::Usb, alsa_card: None, card: String::new(), hid: None, chip: None, profile: None, preview: false, about: None };
         let keys: Vec<_> = unique_keys(vec![d("a"), d("a"), d("a"), d("b")]).into_iter().map(|d| d.key).collect();
         assert_eq!(keys, ["a", "a#2", "a#3", "b"]);
     }

@@ -9,6 +9,19 @@ use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
+/// The library everyone shares: the files of one release on GitHub, made by library.sh.
+pub const LIBRARY: &str = "https://github.com/Hojokaiser/AudioDeck/releases/download/library/index.json";
+
+/// The library's address; AUDIODECK_LIBRARY is for trying another one.
+pub fn library() -> String { std::env::var("AUDIODECK_LIBRARY").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| LIBRARY.into()) }
+
+/// The page where a new profile is handed in. The person adds the file there themself.
+pub fn hand_in_url(p: &Profile) -> String {
+    let encode = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+    let body = format!("Profile: {} {}\n\n**Drag the saved .zip file into this box**, then press the green button.\n\nWhat works, and what doesn't yet:\n\n", p.title(), p.version);
+    format!("https://github.com/Hojokaiser/AudioDeck/issues/new?title={}&body={}", encode(&format!("Profile: {}", p.title())), encode(&body))
+}
+
 const ALLOWED: [&str; 8] = ["json", "png", "jpg", "jpeg", "svg", "webp", "md", "txt"];
 const MAX_PACK: u64 = 64 << 20;
 
@@ -36,6 +49,8 @@ pub fn clean(s: &str, fallback: &str) -> String {
     let s = s.trim().trim_matches('.').trim();
     if s.is_empty() { fallback.into() } else { s.into() }
 }
+/// A profile has the same name wherever it comes from, so a file replaces the download instead of standing next to it.
+fn pack_id(p: &Profile) -> String { format!("{}/{}", clean(&p.vendor, "Unknown vendor"), clean(&p.model, "Device")) }
 /// "Vendor/Model" → its folder below the user's profiles. Refuses anything that would leave it.
 fn device_dir(id: &str) -> Result<PathBuf, String> {
     let parts: Vec<_> = id.split('/').collect();
@@ -78,7 +93,7 @@ pub fn install_zip(bytes: &[u8], id: Option<&str>) -> Result<String, String> {
         files.push((i, rel.to_string(), data));
     }
     let device = parse_profile(&String::from_utf8_lossy(&files.iter().find(|f| f.0 == at).unwrap().2)).map_err(|e| format!("device.json: {e}"))?;
-    let id = id.map(String::from).unwrap_or_else(|| format!("{}/{}", clean(&device.vendor, "Unknown vendor"), clean(&device.model, "Device")));
+    let id = id.map(String::from).unwrap_or_else(|| pack_id(&device));
     let target = device_dir(&id)?;
     let staging = target.with_extension("installing");
     let io = |e: std::io::Error| e.to_string();
@@ -87,7 +102,12 @@ pub fn install_zip(bytes: &[u8], id: Option<&str>) -> Result<String, String> {
         let f = staging.join(rel);
         std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| std::fs::write(&f, data)).map_err(io)?;
     }
-    if target.exists() { std::fs::remove_dir_all(&target).map_err(io)?; }
+    if target.exists() {
+        // the old one may hold settings the person taught it themself, so it is kept outside the library
+        let old = target.strip_prefix(user_root()).map(|r| data_dir().join("replaced").join(r)).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&old);
+        std::fs::create_dir_all(old.parent().unwrap()).and_then(|_| std::fs::rename(&target, &old)).map_err(io)?;
+    }
     std::fs::rename(&staging, &target).map_err(io)?;
     Ok(id)
 }
@@ -98,9 +118,13 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for p in v { if p.is_dir() { walk(&p, out) } else if allowed(&p) { out.push(p) } }
 }
 
-pub fn export_zip(p: &Profile) -> Result<Vec<u8>, String> {
+pub fn export_zip(p: &Profile) -> Result<Vec<u8>, String> { zip_up(p, true) }
+/// Only what the device can do, without how somebody arranged it.
+pub fn hardware_zip(p: &Profile) -> Result<Vec<u8>, String> { zip_up(p, false) }
+fn zip_up(p: &Profile, layout: bool) -> Result<Vec<u8>, String> {
     let mut files = vec![];
     walk(&p.folder, &mut files);
+    if !layout { files.retain(|f| *f != p.folder.join("layout.json")); }
     let mut z = zip::ZipWriter::new(Cursor::new(vec![]));
     for f in files {
         let rel = f.strip_prefix(&p.folder).unwrap().to_string_lossy().replace('\\', "/");
@@ -115,9 +139,11 @@ pub fn uninstall(id: &str) -> Result<(), String> { std::fs::remove_dir_all(devic
 /// Release files for a profiles repository: a zip per device and index.json.
 pub fn make_index(root: &Path, out: &Path, name: Option<String>) -> Result<PackIndex, String> {
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let lib = Library::load(root.into());
+    let lib = Library::only(root.into());
+    if let Some(e) = lib.errors.first() { return Err(e.clone()); }
     let mut index = PackIndex { format: 1, name, packs: vec![] };
-    for p in lib.profiles.iter().filter(|p| p.source == "bundled") {
+    for p in &lib.profiles {
+        if p.id != pack_id(p) { return Err(format!("the folder {} must be called {}", p.id, pack_id(p))); }
         let file = p.id.replace('/', "_").replace(' ', "-") + ".zip";
         let bytes = export_zip(p)?;
         std::fs::write(out.join(&file), &bytes).map_err(|e| e.to_string())?;
@@ -130,17 +156,17 @@ pub fn make_index(root: &Path, out: &Path, name: Option<String>) -> Result<PackI
 // ------------------------------------------------------------------ new and edited profiles
 
 /// A starter profile for hardware that has none.
-pub fn create(d: &Device, vendor: &str, model: &str) -> Result<String, String> {
+pub fn create(d: &Device, vendor: &str, model: &str, kind: &str, wear: &[&str], sockets: Option<Vec<SocketDef>>) -> Result<String, String> {
     let (vendor, model) = (clean(vendor, "Unknown vendor"), clean(model, "Device"));
     let id = format!("{vendor}/{model}");
     let folder = device_dir(&id)?;
     if folder.join("device.json").exists() { return Err(format!("You already have a profile called {id}.")); }
-    let mut p = Profile { vendor, model, version: "0.1.0".into(), description: Some("Made with AudioDeck's Teach guide.".into()), ..Default::default() };
+    let mut p = Profile { vendor, model, version: "0.1.0".into(), description: Some("Made with AudioDeck.".into()), kind: kind.into(), wear: wear.iter().map(|w| w.to_string()).collect(), sockets, ..Default::default() };
     if let Some(h) = &d.hid {
         p.matches.push(MatchRule { bus: "usb-hid".into(), vid: h.vid.clone(), pid: h.pid.clone(), interface: h.interface, ..Default::default() });
-        p.transports.insert("any".into(), Transport { kind: "hid".into(), ..Default::default() });
-        p.setup = Some(Setup { linux: Some("AudioDeck needs your permission to change this device's settings.".into()), ..Default::default() });
-    } else { return Err("This device has no control interface to learn from. Everything its driver offers is on the Hardware mixer page already.".into()); }
+    } else if let Some(c) = &d.chip {
+        p.matches.push(MatchRule { bus: c.bus.clone(), vid: c.vid.clone(), pid: c.pid.clone(), vendor: c.vendor.clone(), codec: c.codec.clone(), ..Default::default() });
+    } else { return Err("AudioDeck can't recognise this device again, so it can't keep anything about it.".into()); }
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     save_json(&folder.join("device.json"), &p)?;
     Ok(id)
@@ -153,6 +179,27 @@ fn edit(p: &Profile, f: impl FnOnce(&mut serde_json::Map<String, Json>)) -> Resu
     save_json(&file, &root)
 }
 
+pub fn set_image(p: &Profile, from: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(p.folder.join("images")).map_err(|e| e.to_string())?;
+    std::fs::copy(from, p.folder.join("images/device.png")).map_err(|e| e.to_string())?;
+    edit(p, |root| { root.insert("image".into(), "images/device.png".into()); })
+}
+
+/// Back to what AudioDeck finds and guesses itself.
+/// How its owner arranged the pages goes along with the profile. Which groups are folded is nobody else's business.
+pub fn set_layout(p: &Profile, l: &crate::layout::Layout) -> Result<(), String> { save_json(&p.folder.join("layout.json"), &crate::layout::Layout { folded: vec![], ..l.clone() }) }
+pub fn guess_again(p: &Profile) -> Result<(), String> { edit(p, |root| for k in ["type", "wear", "sockets"] { root.shift_remove(k); }) }
+
+/// What the device is, what can be worn with it, and its sockets (None: leave them as they are).
+pub fn describe(p: &Profile, kind: &str, wear: &[&str], sockets: Option<&[SocketDef]>) -> Result<(), String> {
+    if p.kind == kind && p.wear == wear && sockets.is_none_or(|s| p.sockets.as_deref() == Some(s)) { return Ok(()); }
+    edit(p, |root| {
+        root.insert("type".into(), kind.into());
+        if wear.is_empty() { root.shift_remove("wear"); } else { root.insert("wear".into(), json!(wear)); }
+        if let Some(s) = sockets { root.insert("sockets".into(), json!(s)); }
+    })
+}
+
 /// Adds (or replaces) a learned setting and its command.
 pub fn add_learned(p: &Profile, label: &str, l: &crate::learn::Learned, names: &[String]) -> Result<String, String> {
     let key = value_key(label);
@@ -163,6 +210,11 @@ pub fn add_learned(p: &Profile, label: &str, l: &crate::learn::Learned, names: &
         v["options"] = l.choices.iter().enumerate().map(|(i, c)| (names.get(i).map(|n| n.trim()).filter(|n| !n.is_empty()).map_or_else(|| format!("Choice {}", i + 1), String::from), json!(c))).collect::<serde_json::Map<_, _>>().into();
     }
     edit(p, |root| {
+        // learned commands go to the device's control interface
+        if p.transports.is_empty() {
+            root.insert("transports".into(), json!({ "any": { "type": "hid" } }));
+            root.entry("setup").or_insert_with(|| json!({ "linux": "AudioDeck needs your permission to change this device's settings." }));
+        }
         for (section, k, val) in [("commands", &cmd, json!({ "send": l.send })), ("values", &key, v)] {
             let s = root.entry(section).or_insert_with(|| json!({}));
             if !s.is_object() { *s = json!({}); }
@@ -206,6 +258,41 @@ mod tests {
         assert!(install_zip(&zip_of(&[("device.json", "{}"), ("../../x.json", "{}")]), Some("A/B")).unwrap_err().contains("unsafe"));
         assert!(install_zip(&zip_of(&[("device.json", "{}")]), Some("../../etc")).is_err());
         assert!(install_zip(&zip_of(&[("readme.txt", "hi")]), None).is_err());
+    }
+    #[test]
+    fn the_arrangement_goes_along() {
+        let dir = std::env::temp_dir().join(format!("audiodeck-layout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("device.json"), "{}").unwrap();
+        let p = Profile { folder: dir.clone(), ..Default::default() };
+        let mut l = crate::layout::Layout { folded: vec!["Sound".into()], ..Default::default() };
+        l.names.insert("equalizer".into(), "My EQ".into());
+        set_layout(&p, &l).unwrap();
+        let zip = export_zip(&p).unwrap();
+        let mut z = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+        let hardware = zip::ZipArchive::new(Cursor::new(hardware_zip(&p).unwrap())).unwrap();
+        assert!(hardware.index_for_name("layout.json").is_none() && hardware.index_for_name("device.json").is_some());
+        let back: crate::layout::Layout = serde_json::from_reader(z.by_name("layout.json").unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(back.name("equalizer"), Some("My EQ"));
+        assert!(back.folded.is_empty());
+    }
+    #[test]
+    fn library_pack_survives_a_round_trip() {
+        let out = std::env::temp_dir().join(format!("audiodeck-index-{}", std::process::id()));
+        let index = make_index(&Path::new(env!("CARGO_MANIFEST_DIR")).join("library"), &out, None).unwrap();
+        let x7 = index.packs.iter().find(|p| p.id == "Creative Labs/Sound Blaster X7").unwrap();
+        let bytes = std::fs::read(out.join(&x7.url)).unwrap();
+        assert_eq!(hex(&Sha256::digest(&bytes)), x7.sha256);
+        assert!(x7.suits(&Detected { bus: "usb-hid".into(), vid: Some("041E".into()), pid: Some("323A".into()), interface: Some(4), ..Default::default() }));
+        let names: Vec<String> = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap().file_names().map(|n| n.unwrap().to_string()).collect();
+        assert!(names.contains(&"device.json".to_string()) && names.iter().any(|n| n.starts_with("panels/")));
+        std::fs::remove_dir_all(out).unwrap();
+    }
+    #[test]
+    fn hand_in_page() {
+        let u = hand_in_url(&Profile { vendor: "A&B".into(), model: "X 1".into(), ..Default::default() });
+        assert!(u.contains("title=Profile%3A%20A%26B%20X%201&body=") && !u.contains(' '));
     }
     #[test]
     fn names() {

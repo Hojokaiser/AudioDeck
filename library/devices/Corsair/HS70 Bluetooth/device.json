@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/device.schema.json",
+  "vendor": "Corsair",
+  "model": "HS70 Bluetooth",
+  "description": "Gaming headset with USB cable and Bluetooth. Volume, levels and equalizer work through the normal sound driver.",
+  "version": "1.0.0",
+  "authors": ["AudioDeck contributors"],
+
+  // The microphone comes off, and then it is a pair of over-ear headphones.
+  "type": "headset",
+  "wear": ["headset", "over-ear"],
+  "sockets": [],
+
+  "match": [ { "bus": "usb-hid", "vid": "1B1C", "pid": "0A61" } ]
+}

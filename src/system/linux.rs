@@ -93,7 +93,7 @@ impl Backend {
             })).collect();
             modes.sort_by_key(|m| std::cmp::Reverse(m.0));
             let name = [prop(&c, "device.description"), prop(&c, "alsa.card_name"), prop(&c, "device.name")].into_iter().find(|x| !x.is_empty()).unwrap_or("Sound card").to_string();
-            st.cards.push(Card { id: s(&c["name"]), name, alsa: prop(&c, "alsa.card").parse().ok(), hardware: prop(&c, "device.bus_path").into(), bluetooth: prop(&c, "device.api").starts_with("bluez"),
+            st.cards.push(Card { id: s(&c["name"]), name, alsa: prop(&c, "alsa.card").parse().ok(), hardware: prop(&c, "device.bus_path").into(), bluetooth: prop(&c, "device.api").starts_with("bluez"), network: false,
                 modes: modes.into_iter().map(|m| m.1).collect(), mode: s(&c["active_profile"]), jacks: ports(&c) });
         }
         let mut names = std::collections::HashMap::new(); // (dir, index) → name, for streams
@@ -103,7 +103,13 @@ impl Backend {
                 names.insert((dir, e["index"].as_u64().unwrap_or(0)), id.clone());
                 let monitor = dir == Dir::In && (e["monitor_source"].as_str().is_some_and(|m| !m.is_empty()) || prop(&e, "device.class") == "monitor" || id.ends_with(".monitor"));
                 if monitor || id.contains("audiodeck") { continue; }
-                let card = {
+                // a Wi-Fi streaming device has no card: it is one of its own
+                let net = prop(&e, "audiodeck.network").to_string();
+                if !net.is_empty() {
+                    let id = format!("net:{id}");
+                    if !st.cards.iter().any(|c| c.id == id) { st.cards.push(Card { id, name: s(&e["description"]), network: true, ..Default::default() }); }
+                }
+                let card = if !net.is_empty() { format!("net:{id}") } else {
                     let alsa: Option<u32> = prop(&e, "alsa.card").parse().ok();
                     let bus = prop(&e, "api.bluez5.address");
                     st.cards.iter().find(|c| (alsa.is_some() && c.alsa == alsa) || (!bus.is_empty() && c.id.replace('_', ":").contains(bus))).map(|c| c.id.clone()).unwrap_or_default()
@@ -119,8 +125,11 @@ impl Backend {
             for a in list(what)? {
                 if prop(&a, "node.name").contains("audiodeck") || prop(&a, "media.name") == "Peak detect" { continue; }
                 let app = [prop(&a, "application.name"), prop(&a, "node.description"), prop(&a, "application.process.binary"), prop(&a, "media.name"), "App"].into_iter().find(|x| !x.is_empty()).unwrap().to_string();
+                // an app on an output with effects plays into them first
+                let on = names.get(&(dir, a[key].as_u64().unwrap_or(u64::MAX))).cloned().unwrap_or_default();
+                let on = st.endpoints.iter().find(|e| e.dir == dir && on.ends_with(&format!(".{}", crate::effects::tag(e)))).map_or(on, |e| e.id.clone());
                 st.apps.push(App { id: a["index"].as_u64().unwrap_or(0).to_string(), name: app, dir, volume: channels(&a).iter().map(|c| c.1).fold(0.0, f32::max), muted: a["mute"].as_bool().unwrap_or(false),
-                    endpoint: names.get(&(dir, a[key].as_u64().unwrap_or(u64::MAX))).cloned().unwrap_or_default(), movable: true });
+                    endpoint: on, movable: true });
             }
         }
         if self.has_clock {
@@ -145,15 +154,39 @@ impl Backend {
             Action::Mute { endpoint, dir, on: b } => pactl(&[&format!("set-{}-mute", noun(dir)), endpoint, on(*b)])?,
             Action::Default { endpoint, dir } => pactl(&[&format!("set-default-{}", noun(dir)), endpoint])?,
             Action::Mode { card, mode } => {
-                // the output gets a new name in its new mode: keep it the default if it was
-                let on_card = |e: &Json| prop(e, "device.name") == card;
-                let before = pactl(&["get-default-sink"])?.trim().to_string();
-                let was = list("sinks")?.iter().any(|e| on_card(e) && s(&e["name"]) == before);
+                // outputs and inputs get a new name in their new mode: keep them the default if they were
+                let on_card = |e: &Json| prop(e, "device.name") == card && prop(e, "device.class") != "monitor";
+                let mut was = vec![];
+                for (what, noun) in [("sinks", "sink"), ("sources", "source")] {
+                    let before = pactl(&[&format!("get-default-{noun}")])?.trim().to_string();
+                    if list(what)?.iter().any(|e| on_card(e) && s(&e["name"]) == before) { was.push((what, noun)); }
+                }
                 pactl(&["set-card-profile", card, mode])?;
-                if was { for _ in 0..10 {
+                // "output:analog-stereo+input:mono" → the part for one direction; Bluetooth modes aren't made of parts
+                let part = |noun: &str| { let key = if noun == "sink" { "output:" } else { "input:" }; mode.split('+').find_map(|x| x.strip_prefix(key)) };
+                was.retain(|x| part(x.1).is_some() || !mode.contains(':'));
+                let new = |e: &Json, noun: &str| on_card(e) && part(noun).is_none_or(|x| prop(e, "device.profile.name") == x);
+                for _ in 0..10 {
+                    if was.is_empty() { break; }
                     std::thread::sleep(Duration::from_millis(100));
-                    if let Some(e) = list("sinks")?.iter().find(|e| on_card(e)) { pactl(&["set-default-sink", &s(&e["name"])])?; break; }
-                } }
+                    let mut left = vec![];
+                    for (what, noun) in was {
+                        match list(what)?.iter().find(|e| new(e, noun)) { Some(e) => { pactl(&[&format!("set-default-{noun}"), &s(&e["name"])])?; } None => left.push((what, noun)) }
+                    }
+                    was = left;
+                }
+                // a layout used for the first time can start with some speakers at zero
+                for _ in 0..if part("sink").is_some() { 10 } else { 0 } {
+                    let Some(e) = list("sinks")?.into_iter().find(|e| new(e, "sink")) else { std::thread::sleep(Duration::from_millis(100)); continue };
+                    let c: Vec<f32> = channels(&e).iter().map(|c| c.1).collect();
+                    let top = c.iter().copied().fold(0.0, f32::max);
+                    if top > 0.0 && c.iter().any(|x| *x < 0.001) {
+                        let mut args = vec!["set-sink-volume".to_string(), s(&e["name"])];
+                        args.extend(c.iter().map(|x| vol(if *x < 0.001 { top } else { *x })));
+                        let _ = pactl(&args.iter().map(String::as_str).collect::<Vec<_>>());
+                    }
+                    break;
+                }
                 String::new()
             }
             Action::Port { endpoint, dir, port } => pactl(&[&format!("set-{}-port", noun(dir)), endpoint, port])?,

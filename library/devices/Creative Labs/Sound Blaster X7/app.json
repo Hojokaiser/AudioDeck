@@ -1,5 +1,5 @@
 {
-  "$schema": "../../../schema/app.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/app.schema.json",
   "outputSwitch": "Output",
   "navigation": [
     { "panel": "home" },
@@ -9,7 +9,6 @@
     { "panel": "cinematic" },
     { "header": "Output" },
     { "panel": "speakers" },
-    { "panel": "headphones" },
     { "header": "Gaming & voice" },
     { "panel": "scout" },
     { "panel": "crystalvoice" },

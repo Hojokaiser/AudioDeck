@@ -1,5 +1,7 @@
 //! Sockets: what is plugged in, where the socket is and which colour it has.
 
+use crate::profile::SocketDef;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Jack {
     pub name: String,
@@ -34,9 +36,26 @@ fn pins(codec: &str) -> Vec<Pin> {
     out
 }
 
-fn rgb(name: &str) -> Option<[u8; 3]> {
-    Some(match name { "Green" => [0x5C, 0xC0, 0x5A], "Pink" => [0xF0, 0x8F, 0xB0], "Blue" => [0x5B, 0x9B, 0xE0], "Black" => [0x2A, 0x2C, 0x33], "Orange" => [0xF0, 0x8A, 0x2C], "Grey" => [0x9A, 0x9F, 0xA8],
-        "Red" => [0xE0, 0x45, 0x45], "Yellow" => [0xEC, 0xC9, 0x3C], "Purple" => [0x96, 0x69, 0xD0], "White" => [0xF2, 0xF2, 0xF2], _ => return None })
+pub const COLORS: [(&str, [u8; 3]); 10] = [("green", [0x5C, 0xC0, 0x5A]), ("pink", [0xF0, 0x8F, 0xB0]), ("blue", [0x5B, 0x9B, 0xE0]), ("black", [0x2A, 0x2C, 0x33]), ("orange", [0xF0, 0x8A, 0x2C]), ("grey", [0x9A, 0x9F, 0xA8]),
+    ("red", [0xE0, 0x45, 0x45]), ("yellow", [0xEC, 0xC9, 0x3C]), ("purple", [0x96, 0x69, 0xD0]), ("white", [0xF2, 0xF2, 0xF2])];
+fn rgb(name: &str) -> Option<[u8; 3]> { COLORS.iter().find(|c| c.0.eq_ignore_ascii_case(name)).map(|c| c.1) }
+
+const PLACES: [(&str, &str); 3] = [("front", "Front panel"), ("back", "Back panel"), ("side", "Side")];
+impl SocketDef {
+    pub fn jack(&self) -> Jack { Jack { name: self.name.clone(), place: PLACES.iter().find(|p| p.0 == self.place).map_or(String::new(), |p| p.1.into()), color: rgb(&self.color), plugged: None, out: self.out, digital: self.digital } }
+}
+impl Jack {
+    /// As it is written in a profile.
+    pub fn define(&self) -> SocketDef {
+        SocketDef { name: self.name.clone(), place: PLACES.iter().find(|p| p.1 == self.place).map_or(String::new(), |p| p.0.into()), color: self.color.and_then(|c| COLORS.iter().find(|x| x.1 == c)).map_or(String::new(), |c| c.0.into()), out: self.out, digital: self.digital }
+    }
+}
+
+/// The sockets to show: as the profile says, with what the computer senses; else what the computer finds.
+/// For a USB headset or microphone without sensors the system only lists what such a device could have, so that isn't shown.
+pub fn shown(own: Option<&[SocketDef]>, found: Vec<Jack>, guessed: bool) -> Vec<Jack> {
+    let Some(own) = own else { return if guessed && found.iter().all(|j| j.plugged.is_none()) { vec![] } else { found } };
+    own.iter().map(|s| { let mut j = s.jack(); j.plugged = found.iter().find(|f| f.name == j.name && f.place == j.place).or(found.iter().find(|f| f.name == j.name)).and_then(|f| f.plugged); j }).collect()
 }
 
 /// The driver's control name ("Line Out Surround Jack") and the chip's pin list → a socket people recognise.
@@ -130,6 +149,14 @@ Node 0x1b [Pin Complex]
         let hp = j("Front Headphone Jack");
         assert_eq!((hp.name.as_str(), hp.place.as_str(), hp.plugged), ("Headphones", "Front panel", Some(true)));
         assert_eq!(j("SPDIF Phantom Jack").plugged, None);
+    }
+    #[test]
+    fn a_profile_decides_on_sockets() {
+        let found = vec![Jack { name: "Headphones".into(), place: "Front panel".into(), color: rgb("green"), plugged: Some(true), out: true, digital: false }];
+        let guess = vec![Jack { plugged: None, ..found[0].clone() }];
+        assert!(shown(None, guess.clone(), true).is_empty() && shown(Some(&[]), found.clone(), false).is_empty());
+        assert_eq!((shown(None, guess.clone(), false), shown(None, found.clone(), true)), (guess, found.clone()));
+        assert_eq!(shown(Some(&[found[0].define()]), found.clone(), false), found); // written down and read again, still sensed
     }
     #[test]
     fn monitors_by_name() {

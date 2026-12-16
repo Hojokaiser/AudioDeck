@@ -1,5 +1,5 @@
 {
-  "$schema": "../../../../schema/panel.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/panel.schema.json",
   "title": "Cinematic", "icon": "Filmstrip", "subtitle": "How Dolby film soundtracks are played back.",
   "sections": [
     { "title": "Dynamic range", "description": "Films mix whispers and explosions far apart. Compress the range when you can't play loud.", "style": "plain",

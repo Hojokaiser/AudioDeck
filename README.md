@@ -18,11 +18,17 @@ One control panel for every sound card, on Linux and Windows. No more separate a
 
 ## What needs a profile
 
-Some USB devices have features that only their maker's app could change. Profiles describe those: JSON files, no code. The Sound Blaster X7 is included (SBX, equalizer, Scout Mode, CrystalVoice, speakers and more). For another device, open **Teach a device** and follow the steps, or read [docs/AUTHORING.md](docs/AUTHORING.md).
+Some USB devices have features that only their maker's app could change. Profiles describe those: JSON files, no code. The first one is for the Sound Blaster X7 (SBX, equalizer, Scout Mode, CrystalVoice, speakers and more). In **Settings** you pick the style, any colour you like, soundboard sliders, knobs or plain sliders, and the size, for the whole app. Every volume control lights up with the sound going through it, so you see at once whether your microphone hears you. Click **Edit** at the top of the side panel to arrange one device: drag pages, groups, blocks and controls where you want them, resize, rename or remove them, show a single control as a soundboard slider, arc or plain slider in its own size, use a picture of your own device, and set what it is and which sockets or screens it has. Your arrangement can be saved as a layout file; what the device can do is a separate hardware file. For its hidden features, open **Teach a device** and follow the steps, or read [docs/AUTHORING.md](docs/AUTHORING.md).
+
+### The profile library
+
+Profiles are small `.zip` files that people make and share, so the library grows over time. If there is one for your device, AudioDeck offers it on the device's page; **My devices** lists them all. You can also get the files from the [library page](https://github.com/Hojokaiser/AudioDeck/releases/tag/library) and install them with **Install a profile file…**.
+
+To add yours, press **Share…** on **My devices**: AudioDeck saves the file and opens the page where you hand it in.
 
 ## Install
 
-**Linux:** `flatpak install --user ./AudioDeck-0.2.1.flatpak`, then start AudioDeck from your apps. The equalizer is included; it needs PipeWire, which current distributions have.
+**Linux:** `flatpak install --user ./AudioDeck-….flatpak`, then start AudioDeck from your apps. The equalizer is included; it needs PipeWire, which current distributions have.
 
 **Windows 10 and 11:** unpack the `.zip` and start `AudioDeck.exe`. Windows may warn that it doesn't know the program, because it isn't signed. The equalizer needs the free [Equalizer APO](https://sourceforge.net/projects/equalizerapo/); AudioDeck tells you when it is missing.
 

@@ -22,9 +22,9 @@ HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 
 
 def store_version(v):
-    """The Store wants four numbers, the first not 0 and the last 0: 0.2.0 becomes 1.2.0.0."""
-    a, b, c = (int(x) for x in v.split("."))
-    return f"{a + 1}.{b}.{c}.0"
+    """The Store wants four numbers, the last 0: 2026.12.14.22.17 becomes 2026.1214.2217.0."""
+    year, month, day, hour, minute = (int(x) for x in v.split("."))
+    return f"{year}.{month * 100 + day}.{hour * 100 + minute}.0"
 
 
 def hashes(data):

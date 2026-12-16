@@ -79,7 +79,7 @@ pub fn build(found: &[Found], outputs: &[String]) -> (IndexMap<String, ValueDef>
             name = o.map_or(format!("Output {}", index + 1), |o| format!("Output to {o}"));
         }
         else if index > 0 || (many(&base, dir) && base.is_empty()) { name = format!("{name} {}", index + 1); }
-        let c = ControlDef { label: Some(name), description: desc.map(Into::into), icon: Some(icon.into()), scale: Some(1.0), display: "slider".into(), ..Default::default() };
+        let c = ControlDef { label: Some(name), description: desc.map(Into::into), icon: Some(icon.into()), scale: Some(1.0), ..Default::default() };
         let c = match (switch, volume) {
             (Some(s), Some(v)) => ControlDef { kind: "effect".into(), toggle: Some(s), level: Some(v), ..c },
             (Some(s), None) => ControlDef { kind: "toggle".into(), bind: Some(s), ..c },
@@ -101,16 +101,16 @@ pub fn build(found: &[Found], outputs: &[String]) -> (IndexMap<String, ValueDef>
     play.sort_by_key(rank);
     rec.sort_by_key(rank);
     let sections = [("Playback", play), ("Recording", rec), ("Options", other)].into_iter().filter(|s| !s.1.is_empty())
-        .map(|(t, controls)| SectionDef { title: Some(t.into()), style: "board".into(), controls, ..Default::default() }).collect();
+        .map(|(t, controls)| SectionDef { title: Some(t.into()), controls, ..Default::default() }).collect();
     (values, PanelDef { id: "@mixer".into(), title: "Hardware mixer".into(), icon: Some("TuneVertical".into()), subtitle: Some("Every control this card's driver offers, straight from the hardware.".into()), sections, ..Default::default() })
 }
 
 /// Values and page for an ALSA card.
 #[cfg(target_os = "linux")]
-pub fn for_card(card: u32, hdmi: bool) -> Option<(IndexMap<String, ValueDef>, PanelDef)> {
+pub fn for_card(card: u32, screens: &[String]) -> Option<(IndexMap<String, ValueDef>, PanelDef)> {
     let found: Vec<Found> = crate::alsa::Alsa::open(card).ok()?.controls().into_iter().map(|c| Found { name: c.name, index: c.index, kind: c.kind, items: c.items }).collect();
     if found.is_empty() { return None; }
-    Some(build(&found, &if hdmi { crate::detect::monitor_names(card) } else { vec![] }))
+    Some(build(&found, screens))
 }
 
 #[cfg(test)]

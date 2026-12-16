@@ -1,0 +1,375 @@
+//! Wi-Fi streaming: finding what can play or send sound on the home network, and letting other AudioDecks find this one.
+//!
+//! Only searches while asked to (the Wi-Fi streaming page is open), and only announces this computer while the user lets it.
+//! Ways of finding: mDNS for AudioDecks, Chromecasts and AirPlay speakers; SSDP for DLNA players; VBAN by listening for streams sent here.
+
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// AudioDeck's own service; its port is where it takes sound from other AudioDecks (as VBAN).
+pub const SERVICE: &str = "_audiodeck._udp.local.";
+pub const AUDIODECK_PORT: u16 = 6981;
+/// Where VBAN programs such as Voicemeeter send to.
+pub const VBAN_PORT: u16 = 6980;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind { AudioDeck, Chromecast, AirPlay, Dlna, Vban }
+impl Kind {
+    pub const ALL: [Kind; 5] = [Kind::AudioDeck, Kind::Chromecast, Kind::AirPlay, Kind::Dlna, Kind::Vban];
+    pub fn name(self) -> &'static str { match self { Kind::AudioDeck => "AudioDeck", Kind::Chromecast => "Chromecast", Kind::AirPlay => "AirPlay", Kind::Dlna => "DLNA", Kind::Vban => "VBAN" } }
+    pub fn icon(self) -> &'static str { match self { Kind::AudioDeck => "Laptop", Kind::Chromecast => "CastAudio", Kind::AirPlay => "SpeakerWireless", Kind::Dlna => "Television", Kind::Vban => "LanConnect" } }
+    pub fn about(self) -> &'static str {
+        match self {
+            Kind::AudioDeck => "Other computers with AudioDeck. They can send sound to each other.",
+            Kind::Chromecast => "Chromecasts, Google and Nest speakers, and TVs with Google Cast.",
+            Kind::AirPlay => "Speakers and receivers with AirPlay.",
+            Kind::Dlna => "TVs, receivers and players that take DLNA (UPnP) streams.",
+            Kind::Vban => "Voicemeeter and other VBAN programs sending sound to this computer.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub kind: Kind,
+    /// Stays the same while it is on the network: the mDNS name, UPnP UDN or VBAN sender and stream.
+    pub id: String,
+    pub name: String,
+    /// Model or program, when it says.
+    pub what: String,
+    pub addr: IpAddr,
+    pub port: u16,
+    pub seen: Instant,
+    /// What it says about itself on the network (mDNS TXT).
+    pub info: BTreeMap<String, String>,
+}
+
+/// What was found so far. A thread per way of finding fills it while `on`.
+#[derive(Default)]
+struct Shared { found: Mutex<BTreeMap<(Kind, String), Found>>, on: AtomicBool, errors: Mutex<Vec<String>>, me: Mutex<Option<String>> }
+
+pub struct Finder {
+    shared: Arc<Shared>,
+    mdns: Option<ServiceDaemon>,
+    /// Our own announcement, while visible.
+    me: Option<String>,
+    /// The search ends by itself at this time.
+    until: Option<Instant>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// This computer's name, as people know it.
+pub fn computer_name() -> String {
+    #[cfg(unix)]
+    {
+        let mut b = [0u8; 256];
+        if unsafe { libc::gethostname(b.as_mut_ptr() as *mut libc::c_char, b.len()) } == 0 {
+            let n = String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]).to_string();
+            if !n.is_empty() { return n; }
+        }
+    }
+    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "AudioDeck".into())
+}
+
+impl Finder {
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Finder { Finder { shared: Default::default(), mdns: None, me: None, until: None, wake: Arc::new(wake) } }
+
+    fn daemon(&mut self) -> Option<&ServiceDaemon> {
+        if self.mdns.is_none() {
+            match ServiceDaemon::new() { Ok(d) => self.mdns = Some(d), Err(e) => self.shared.errors.lock().unwrap().push(format!("Network search isn't possible: {e}")) }
+        }
+        self.mdns.as_ref()
+    }
+
+    /// Let other AudioDecks find this computer, or stop.
+    pub fn visible(&mut self, on: bool) {
+        if on == self.me.is_some() { return; }
+        if !on {
+            if let (Some(d), Some(me)) = (&self.mdns, self.me.take()) { let _ = d.unregister(&me); }
+            *self.shared.me.lock().unwrap() = None;
+            return;
+        }
+        let name = computer_name();
+        let host = format!("{}.local.", name.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+        let os = if cfg!(windows) { "windows" } else { "linux" };
+        let props = [("app", "AudioDeck"), ("version", env!("AUDIODECK_VERSION")), ("os", os)];
+        let Some(d) = self.daemon() else { return };
+        match ServiceInfo::new(SERVICE, &name, &host, "", AUDIODECK_PORT, &props[..]).map(|i| i.enable_addr_auto()) {
+            Ok(info) => { let full = info.get_fullname().to_string(); if d.register(info).is_ok() { *self.shared.me.lock().unwrap() = Some(full.clone()); self.me = Some(full); } }
+            Err(e) => self.shared.errors.lock().unwrap().push(format!("Can't show this computer on the network: {e}")),
+        }
+    }
+
+    /// Start or stop searching. What was found stays until the next search.
+    pub fn search(&mut self, on: bool) {
+        if on == self.shared.on.load(Ordering::Relaxed) { return; }
+        self.shared.on.store(on, Ordering::Relaxed);
+        if !on {
+            if let Some(d) = &self.mdns { for ty in MDNS { let _ = d.stop_browse(ty.0); } }
+            return;
+        }
+        self.shared.found.lock().unwrap().clear();
+        self.shared.errors.lock().unwrap().clear();
+        if let Some(d) = self.daemon().cloned() {
+            for (ty, kind) in MDNS {
+                let Ok(rx) = d.browse(ty) else { continue };
+                let (shared, wake) = (self.shared.clone(), self.wake.clone());
+                std::thread::spawn(move || {
+                    while let Ok(ev) = rx.recv() {
+                        match ev {
+                            ServiceEvent::ServiceResolved(i) => {
+                                if shared.me.lock().unwrap().as_deref() == Some(i.get_fullname()) { continue; }
+                                if let Some(mut f) = from_mdns(kind, &i) {
+                                    let mut all = shared.found.lock().unwrap();
+                                    // an answer may carry only the IPv6 address; the IPv4 one people know stays
+                                    if let Some(old) = all.get(&(kind, f.id.clone())) && old.addr.is_ipv4() && f.addr.is_ipv6() { f.addr = old.addr; }
+                                    all.insert((kind, f.id.clone()), f);
+                                    wake();
+                                }
+                            }
+                            ServiceEvent::ServiceRemoved(_, full) => { shared.found.lock().unwrap().remove(&(kind, full)); wake(); }
+                            ServiceEvent::SearchStopped(_) => break,
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        }
+        let (shared, wake) = (self.shared.clone(), self.wake.clone());
+        std::thread::spawn(move || ssdp(&shared, &*wake));
+        let (shared, wake) = (self.shared.clone(), self.wake.clone());
+        std::thread::spawn(move || vban(&shared, &*wake));
+    }
+    /// Search for a few seconds, then stop: nothing runs in the background afterwards.
+    pub fn detect(&mut self, secs: u64) { self.search(false); self.search(true); self.until = Some(Instant::now() + Duration::from_secs(secs)); }
+    /// Ends the search when its time is up. Returns how long it still runs.
+    pub fn tick(&mut self) -> Option<Duration> {
+        let left = self.until?.checked_duration_since(Instant::now());
+        if left.is_none() { self.until = None; self.search(false); }
+        left
+    }
+    pub fn searching(&self) -> bool { self.shared.on.load(Ordering::Relaxed) }
+    pub fn found(&self) -> Vec<Found> { self.shared.found.lock().unwrap().values().cloned().collect() }
+    pub fn errors(&self) -> Vec<String> { self.shared.errors.lock().unwrap().clone() }
+}
+impl Drop for Finder { fn drop(&mut self) { self.search(false); self.visible(false); if let Some(d) = &self.mdns { let _ = d.shutdown(); } } }
+
+const MDNS: [(&str, Kind); 3] = [(SERVICE, Kind::AudioDeck), ("_googlecast._tcp.local.", Kind::Chromecast), ("_raop._tcp.local.", Kind::AirPlay)];
+
+fn from_mdns(kind: Kind, i: &ServiceInfo) -> Option<Found> {
+    let addr = i.get_addresses_v4().into_iter().next().map(|a| IpAddr::V4(*a)).or_else(|| i.get_addresses().iter().next().copied())?;
+    let full = i.get_fullname();
+    let instance = full.strip_suffix(i.get_type()).unwrap_or(full).trim_end_matches('.').to_string();
+    let txt = |k: &str| i.get_property_val_str(k).map(str::to_string).filter(|s| !s.is_empty());
+    let (name, what) = match kind {
+        // "fn" is the name people gave it, "md" the model
+        Kind::Chromecast => (txt("fn").unwrap_or(instance), txt("md").unwrap_or_default()),
+        // AirPlay speakers are named "<hardware address>@<name>"
+        Kind::AirPlay => (instance.split_once('@').map_or(instance.clone(), |x| x.1.to_string()), txt("am").unwrap_or_default()),
+        _ => (instance, [txt("os").map(|o| if o == "windows" { "Windows" } else { "Linux" }.to_string()), txt("version").map(|v| format!("AudioDeck {v}"))].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
+    };
+    let info = i.get_properties().iter().map(|p| (p.key().to_string(), p.val_str().to_string())).collect();
+    Some(Found { kind, id: full.to_string(), name: unescape(&name), what, addr, port: i.get_port(), seen: Instant::now(), info })
+}
+/// mDNS names may carry "\032" for a space and similar.
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut c = s.chars().peekable();
+    while let Some(x) = c.next() {
+        if x != '\\' { out.push(x); continue; }
+        let d: String = std::iter::from_fn(|| c.next_if(|y| y.is_ascii_digit())).take(3).collect();
+        if d.len() == 3 && let Ok(n) = d.parse::<u8>() { out.push(n as char); } else { out.push_str(&d); if d.is_empty() && let Some(y) = c.next() { out.push(y); } }
+    }
+    out
+}
+
+// ---- DLNA: ask who can render media, then read each one's description for its name
+const SSDP: (Ipv4Addr, u16) = (Ipv4Addr::new(239, 255, 255, 250), 1900);
+fn ssdp(shared: &Shared, wake: &dyn Fn()) {
+    let Ok(s) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+    let ask = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n";
+    let mut asked = Instant::now() - Duration::from_secs(60);
+    let mut known: BTreeMap<String, ()> = BTreeMap::new();
+    let mut buf = [0u8; 2048];
+    while shared.on.load(Ordering::Relaxed) {
+        if asked.elapsed() > Duration::from_secs(15) { let _ = s.send_to(ask.as_bytes(), SSDP); asked = Instant::now(); }
+        let Ok((n, from)) = s.recv_from(&mut buf) else { continue };
+        let text = String::from_utf8_lossy(&buf[..n]);
+        let head = |k: &str| text.lines().find_map(|l| l.split_once(':').filter(|x| x.0.trim().eq_ignore_ascii_case(k)).map(|x| x.1.trim().to_string()));
+        let (Some(at), Some(usn)) = (head("LOCATION"), head("USN")) else { continue };
+        let id = usn.split("::").next().unwrap_or(&usn).to_string();
+        if known.insert(id.clone(), ()).is_some() { continue; }
+        // the description is a small XML file on the player itself
+        let xml = ureq::get(&at).config().timeout_global(Some(Duration::from_secs(3))).build().call().ok().and_then(|mut r| r.body_mut().with_config().limit(256 * 1024).read_to_string().ok()).unwrap_or_default();
+        let tag = |t: &str| xml.split_once(&format!("<{t}>")).and_then(|x| x.1.split_once(&format!("</{t}>"))).map(|x| x.0.trim().to_string()).filter(|x| !x.is_empty());
+        let name = tag("friendlyName").unwrap_or_else(|| from.ip().to_string());
+        let what = [tag("manufacturer"), tag("modelName")].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        let port = at.split("://").nth(1).and_then(|x| x.split('/').next()).and_then(|x| x.rsplit_once(':')).and_then(|x| x.1.parse().ok()).unwrap_or(80);
+        // Chromecasts answer here too; they are listed as Chromecasts already
+        if xml.contains("Google Inc.") && what.contains("Chromecast") { continue; }
+        // where to tell it what to play: the AVTransport service's control address
+        let control = xml.split("<service>").find(|s| s.contains("AVTransport")).and_then(|s| s.split_once("<controlURL>")).and_then(|x| x.1.split_once("</controlURL>")).map(|x| x.0.trim().to_string());
+        let Some(control) = control else { continue };
+        let base = at.split("://").nth(1).and_then(|x| x.split('/').next()).map(|h| format!("http://{h}")).unwrap_or_default();
+        let control = if control.starts_with("http") { control } else { format!("{base}/{}", control.trim_start_matches('/')) };
+        let info = BTreeMap::from([("control".to_string(), control)]);
+        shared.found.lock().unwrap().insert((Kind::Dlna, id.clone()), Found { kind: Kind::Dlna, id, name: xml_text(&name), what: xml_text(&what), addr: from.ip(), port, seen: Instant::now(), info });
+        wake();
+    }
+}
+fn xml_text(s: &str) -> String { s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'") }
+
+// ---- VBAN: senders don't announce themselves, so listen for what is sent to this computer
+fn vban(shared: &Shared, wake: &dyn Fn()) {
+    let s = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, VBAN_PORT)) {
+        Ok(s) => s,
+        Err(_) => { shared.errors.lock().unwrap().push(format!("VBAN: port {VBAN_PORT} is used by another program, so VBAN senders can't be found here.")); return; }
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut buf = [0u8; 1500];
+    while shared.on.load(Ordering::Relaxed) {
+        if let Ok((n, from)) = s.recv_from(&mut buf) && let Some((stream, rate, channels)) = vban_header(&buf[..n]) {
+            let id = format!("{}/{stream}", from.ip());
+            let mut f = shared.found.lock().unwrap();
+            let new = !f.contains_key(&(Kind::Vban, id.clone()));
+            f.insert((Kind::Vban, id.clone()), Found { kind: Kind::Vban, id, name: stream.clone(), what: format!("{channels} channel{} · {} kHz", if channels == 1 { "" } else { "s" }, rate as f32 / 1000.0), addr: from.ip(), port: from.port(), seen: Instant::now(), info: BTreeMap::new() });
+            if new { wake(); }
+        }
+        // a sender that stopped is gone after a few seconds
+        let mut f = shared.found.lock().unwrap();
+        let before = f.len();
+        f.retain(|k, v| k.0 != Kind::Vban || v.seen.elapsed() < Duration::from_secs(5));
+        if f.len() != before { wake(); }
+    }
+}
+const VBAN_RATES: [u32; 21] = [6000, 12000, 24000, 48000, 96000, 192000, 384000, 8000, 16000, 32000, 64000, 128000, 256000, 512000, 11025, 22050, 44100, 88200, 176400, 352800, 705600];
+/// An audio packet: "VBAN", rate and sub-protocol, samples, channels, format, stream name.
+pub fn vban_header(b: &[u8]) -> Option<(String, u32, u8)> {
+    if b.len() < 28 || &b[..4] != b"VBAN" || b[4] & 0xE0 != 0 { return None; }
+    let rate = *VBAN_RATES.get((b[4] & 0x1F) as usize)?;
+    let name = String::from_utf8_lossy(&b[8..24]).trim_end_matches('\0').trim().to_string();
+    Some((if name.is_empty() { "VBAN stream".into() } else { name }, rate, b[6] + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reads_vban_and_names() {
+        let mut p = b"VBAN".to_vec();
+        p.extend([3, 255, 1, 1]);
+        p.extend(b"Stream1\0\0\0\0\0\0\0\0\0");
+        p.extend([0; 4]);
+        assert_eq!(vban_header(&p), Some(("Stream1".into(), 48000, 2)));
+        p[4] = 0x60; // a service packet, not sound
+        assert_eq!(vban_header(&p), None);
+        assert_eq!(unescape(r"Living\032Room"), "Living Room");
+        assert_eq!(unescape(r"a\.b"), "a.b");
+    }
+}
+
+// ================================================================ network devices as sound devices
+/// What a network device is used as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Use { #[default] Off, Output, Input }
+impl Use { pub fn name(self) -> &'static str { match self { Use::Off => "Off", Use::Output => "Output", Use::Input => "Input" } } }
+
+/// A network device the user uses. It becomes a sound device of its own, listed under My devices.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Target {
+    /// "audiodeck", "airplay", "chromecast", "dlna" or "vban".
+    pub kind: String,
+    pub name: String,
+    pub ip: String,
+    pub port: u16,
+    #[serde(rename = "use")]
+    pub used: Use,
+    /// What the device said about itself (AirPlay: transport, encryption, codecs; DLNA: where to control it).
+    pub info: BTreeMap<String, String>,
+}
+impl Kind {
+    pub fn id(self) -> &'static str { match self { Kind::AudioDeck => "audiodeck", Kind::Chromecast => "chromecast", Kind::AirPlay => "airplay", Kind::Dlna => "dlna", Kind::Vban => "vban" } }
+    pub fn from_id(s: &str) -> Kind { Kind::ALL.into_iter().find(|k| k.id() == s).unwrap_or(Kind::Vban) }
+    /// What it can be used as. VBAN senders are found because they send here; a VBAN receiver is added by its address.
+    pub fn uses(self) -> &'static [Use] {
+        match self { Kind::AudioDeck => &[Use::Off, Use::Output, Use::Input], Kind::Vban => &[Use::Off, Use::Output, Use::Input], _ => &[Use::Off, Use::Output] }
+    }
+}
+impl Target {
+    /// The same device, whatever its address today.
+    pub fn key(&self) -> String { if self.kind == "vban" { format!("vban:{}:{}", self.ip, self.name) } else { format!("{}:{}", self.kind, self.name) } }
+    /// The node name in the sound server. It doesn't say "audiodeck", so the sound server's list shows it as a device.
+    pub fn node(&self) -> String { format!("wifi-stream.{}", self.key().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>()) }
+    pub fn kind(&self) -> Kind { Kind::from_id(&self.kind) }
+    /// The sound device it becomes: an output of its own, or the shared input its sound arrives on.
+    pub fn device_node(&self) -> String {
+        match (self.used, self.kind()) { (Use::Input, Kind::Vban) => "wifi-stream.vban".into(), (Use::Input, _) => "wifi-stream.receive".into(), _ => self.node() }
+    }
+    pub fn device_name(&self) -> String {
+        match (self.used, self.kind()) { (Use::Input, Kind::Vban) => "VBAN (Wi-Fi)".into(), (Use::Input, _) => "Other AudioDecks (Wi-Fi)".into(), _ => format!("{} ({})", self.name, self.kind().name()) }
+    }
+    pub fn from_found(f: &Found) -> Target { Target { kind: f.kind.id().into(), name: f.name.clone(), ip: f.addr.to_string(), port: f.port, used: Use::Off, info: f.info.clone() } }
+}
+
+/// VBAN stream names are at most 16 bytes.
+fn vban_name(s: &str) -> String { s.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(16).collect() }
+fn quote(s: &str) -> String { s.replace(['"', '\\'], "") }
+
+/// An input that is always there, fed by a VBAN receiver on `port`.
+fn vban_input(s: &mut String, node: &str, name: &str, port: u16) {
+    let inner = format!("audiodeck-in-{port}");
+    s.push_str(&format!("  {{ name = libpipewire-module-loopback\n    args = {{ node.description = \"{name}\" audio.position = [ FL FR ]\n      capture.props = {{ node.name = \"{inner}\" media.class = Audio/Sink node.description = \"AudioDeck: {name}\" }}\n      playback.props = {{ node.name = \"{node}\" node.description = \"{name}\" media.class = Audio/Source audiodeck.network = \"input\" }} }}\n    flags = [ nofail ] }}\n"));
+    s.push_str(&format!("  {{ name = libpipewire-module-vban-recv\n    args = {{ source.ip = \"0.0.0.0\" source.port = {port} sess.latency.msec = 60\n      stream.props = {{ node.name = \"audiodeck-vban-{port}\" target.object = \"{inner}\" }} }}\n    flags = [ nofail ] }}\n"));
+}
+
+/// PipeWire modules that make each used device a sound device. Chromecast and DLNA are fed by AudioDeck itself (`cast`), from a plain output made here.
+pub fn pipewire_modules(targets: &[Target], receive: bool) -> String {
+    let mut s = String::new();
+    for t in targets.iter().filter(|t| t.used == Use::Output) {
+        let kind = t.kind();
+        let props = format!("node.name = \"{}\" node.description = \"{} ({})\" media.class = Audio/Sink audiodeck.network = \"{}\" device.icon-name = \"network-wireless\"", t.node(), quote(&t.name), kind.name(), t.kind);
+        match kind {
+            Kind::AirPlay => {
+                // what the speaker said it takes; PipeWire speaks these encryptions
+                let get = |k: &str| t.info.get(k).cloned().unwrap_or_default();
+                let has = |k: &str, v: &str| get(k).split(',').any(|x| x.trim() == v);
+                let transport = if get("tp").to_uppercase().contains("UDP") { "udp" } else { "tcp" };
+                let enc = if has("et", "1") { "RSA" } else if has("et", "4") { "auth_setup" } else { "none" };
+                let codec = if get("cn").is_empty() || has("cn", "0") { "PCM" } else if has("cn", "1") { "ALAC" } else { "AAC" };
+                s.push_str(&format!("  {{ name = libpipewire-module-raop-sink\n    args = {{ raop.ip = \"{}\" raop.port = {} raop.name = \"{}\" raop.hostname = \"{}\" raop.transport = {transport} raop.encryption.type = {enc} raop.audio.codec = {codec}\n      stream.props = {{ {props} }} }}\n    flags = [ nofail ] }}\n",
+                    t.ip, t.port, quote(&t.name), quote(&t.name)));
+            }
+            Kind::AudioDeck | Kind::Vban => s.push_str(&format!("  {{ name = libpipewire-module-vban-send\n    args = {{ destination.ip = \"{}\" destination.port = {} sess.name = \"{}\" audio.format = S16LE audio.rate = 48000 audio.channels = 2 audio.position = [ FL FR ]\n      stream.props = {{ {props} }} }}\n    flags = [ nofail ] }}\n",
+                t.ip, if kind == Kind::AudioDeck { AUDIODECK_PORT } else { t.port }, vban_name(&computer_name()))),
+            // a plain output; AudioDeck takes the sound from it and sends it on
+            Kind::Chromecast | Kind::Dlna => s.push_str(&format!("  {{ name = libpipewire-module-loopback\n    args = {{ node.description = \"{} ({})\" audio.position = [ FL FR ]\n      capture.props = {{ {props} }}\n      playback.props = {{ node.name = \"audiodeck-cast-{}\" media.class = Audio/Source node.description = \"AudioDeck: {}\" }} }}\n    flags = [ nofail ] }}\n",
+                quote(&t.name), kind.name(), t.node(), quote(&t.name))),
+        }
+    }
+    // what other AudioDecks send here; what VBAN programs send here
+    if receive || targets.iter().any(|t| t.used == Use::Input && t.kind() == Kind::AudioDeck) { vban_input(&mut s, "wifi-stream.receive", "Other AudioDecks (Wi-Fi)", AUDIODECK_PORT); }
+    if targets.iter().any(|t| t.used == Use::Input && t.kind() == Kind::Vban) { vban_input(&mut s, "wifi-stream.vban", "VBAN (Wi-Fi)", VBAN_PORT); }
+    s
+}
+
+#[cfg(test)]
+mod live {
+    /// Prints the PipeWire modules for what is on this network now: `cargo test live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn modules_for_this_network() {
+        let mut f = super::Finder::new(|| {});
+        f.search(true);
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        let t: Vec<_> = f.found().iter().map(|x| super::Target { used: super::Use::Output, ..super::Target::from_found(x) }).collect();
+        for x in &t { eprintln!("{} {:?}", x.name, x.info); }
+        std::fs::write(std::env::var("OUT").unwrap(), super::pipewire_modules(&t, true)).unwrap();
+    }
+}

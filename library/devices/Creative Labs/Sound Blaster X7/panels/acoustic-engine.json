@@ -1,5 +1,5 @@
 {
-  "$schema": "../../../../schema/panel.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/panel.schema.json",
   "title": "SBX Pro Studio", "icon": "Waveform", "subtitle": "Sound Blaster's audio effects, processed inside the X7.",
   "sections": [
     { "style": "hero", "overline": "SBX Pro Studio", "title": "Acoustic Engine", "icon": "Waveform",

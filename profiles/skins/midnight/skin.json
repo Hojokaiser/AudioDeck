@@ -3,7 +3,6 @@
   "name": "Midnight",
   "theme": "Dark",
   "cornerRadius": 14,
-  "effectDisplay": "knob",
   "colors": {
     "background": "#0D0E12", "sidebar": "#111217", "card": "#17191F", "cardHover": "#1C1E25",
     "stroke": "#262832", "track": "#2A2D38", "hover": "#1E2028", "selected": "#2A1820",

@@ -2,7 +2,10 @@
 # Builds everything people download, into dist/:  ./package.sh [flatpak] [store] [zip]
 set -euo pipefail
 cd "$(dirname "$0")"
-V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# the version is the time of the build: year.month.day.hour.minute
+V=$(date +%Y.%m.%d.%H.%M)
+echo "$V" > VERSION
+sed -i "0,/<release version=\"[^\"]*\" date=\"[^\"]*\"/s//<release version=\"$V\" date=\"$(date +%F)\"/" packaging/flatpak/org.audiodeck.AudioDeck.metainfo.xml
 T=${CARGO_TARGET_DIR:-$([ -f "$HOME/.cache/audiodeck-build/env.sh" ] && echo "$HOME/.cache/audiodeck-build/target" || echo "$PWD/target")}
 export CARGO_TARGET_DIR="$T"
 # keep this PC's folder names out of the programs
@@ -17,7 +20,7 @@ extras() { # licences and guides for a download folder
 
 flatpak() {
   local id=org.audiodeck.AudioDeck c="${XDG_CACHE_HOME:-$HOME/.cache}/audiodeck-build" b
-  if command -v flatpak-builder >/dev/null; then b=(flatpak-builder); else b=(command flatpak run org.flatpak.Builder); fi
+  if command -v flatpak-builder >/dev/null; then b=(flatpak-builder); else b=(command flatpak run --no-documents-portal org.flatpak.Builder); fi
   "${b[@]}" --user --force-clean --disable-rofiles-fuse --state-dir="$c/flatpak-state" --repo="$c/flatpak-repo" "$c/flatpak-app" "packaging/flatpak/$id.yml"
   # the runtime is fetched from Flathub when the file is installed
   command flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo "$c/flatpak-repo" "dist/AudioDeck-$V.flatpak" "$id"

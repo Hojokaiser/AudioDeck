@@ -17,6 +17,8 @@ pub const HELP: &str = "AudioDeck: one control panel for every sound card
   audiodeck --set <name>=<value>…        change settings
   audiodeck --verify                     read every setting, write it back unchanged, read again
   audiodeck --validate [folder]          check device profiles
+  audiodeck --library                    list the shared profiles
+  audiodeck --install <name or file.zip> download a shared profile, or install a file
   audiodeck --make-index <root> <out>    build zips and index.json from a profiles folder
   audiodeck --check-capture <file> [id]  which profile setting each packet of a decoded recording belongs to
   audiodeck --learn <file.pcap> <vid> <pid> [from to]";
@@ -81,7 +83,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         "--help" | "-h" => println!("{HELP}"),
         #[cfg(target_os = "linux")]
         "--effects" => return Ok(crate::effects::helper()),
-        "--version" => println!("AudioDeck {}", env!("CARGO_PKG_VERSION")),
+        "--version" => println!("AudioDeck {}", env!("AUDIODECK_VERSION")),
         "--scan" => for d in devices(&lib) { println!("{:44} {:34} {}", d.title, d.key, d.profile.map_or("-".into(), |p| p.id.clone())); },
         "--list" => { let t = pick(&lib, dev.or(names.first().copied()))?; for n in t.defs.keys() { println!("{n:44} {}", t.read(n)?.map_or("-".into(), |v| v.text())); } }
         "--get" | "--set" => {
@@ -118,7 +120,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                 Some(f) => {
                     let full = Path::new(f).canonicalize().map_err(|e| format!("{f}: {e}"))?;
                     let root = full.ancestors().find(|a| a.file_name().is_some_and(|n| n == "devices")).and_then(Path::parent).map(Path::to_path_buf);
-                    (root.map_or(lib, Library::load), full)
+                    (root.map_or(lib, Library::only), full)
                 }
             };
             for e in &lib.errors { println!("error: {e}"); rc = 1; }
@@ -132,6 +134,14 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                 if bad { rc = 1; }
             }
         }
+        "--library" => for x in packs::fetch_index(&packs::library())?.packs { println!("{:34} {:10} {}", x.id, x.version, x.title); },
+        "--install" if !rest.is_empty() => {
+            let id = if Path::new(rest[0]).is_file() { packs::install_zip(&std::fs::read(rest[0]).map_err(|e| e.to_string())?, None)? } else {
+                let index = packs::fetch_index(&packs::library())?;
+                packs::install(index.packs.iter().find(|x| x.id.eq_ignore_ascii_case(rest[0])).ok_or(format!("the library has no \"{}\" (see --library)", rest[0]))?, &packs::library())?
+            };
+            println!("Installed {id}");
+        }
         "--make-index" if rest.len() >= 2 => { let i = packs::make_index(Path::new(rest[0]), Path::new(rest[1]), rest.get(2).map(|s| s.to_string()))?; println!("{} packs written to {}", i.packs.len(), rest[1]); }
         "--learn" if rest.len() >= 3 => {
             let b = std::fs::read(rest[0]).map_err(|e| e.to_string())?;
@@ -144,7 +154,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             for l in learn::infer(&window, None) { match l.problem { Some(e) => { println!("Not learned: {e}"); rc = 1; } None => println!("{} ({} values)\n  {}", l.describe(), l.changes, l.send.join("\n  ")) } }
         }
         "--check-capture" if !rest.is_empty() => {
-            let id = rest.get(1).copied().unwrap_or("Creative Labs/X7");
+            let id = rest.get(1).copied().unwrap_or("Creative Labs/Sound Blaster X7");
             let p = lib.get(id).ok_or(format!("no profile {id}"))?;
             let unknown = check_capture(p, &std::fs::read_to_string(rest[0]).map_err(|e| e.to_string())?);
             println!("\n{unknown} packets not known to {id}");

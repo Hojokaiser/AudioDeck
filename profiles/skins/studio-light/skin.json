@@ -4,7 +4,6 @@
   "name": "Studio Light",
   "theme": "Light",
   "cornerRadius": 12,
-  "effectDisplay": "slider",
   "colors": {
     "accentA": "#F26A1B",
     "accentB": "#FF9B42"

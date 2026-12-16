@@ -9,7 +9,6 @@
     "name": { "type": "string" },
     "theme": { "enum": ["Light", "Dark"], "description": "Style of standard controls (drop-downs, scrollbars)." },
     "cornerRadius": { "type": "number" },
-    "effectDisplay": { "enum": ["slider", "knob"] },
     "displayFont": { "type": "string" }, "bodyFont": { "type": "string" },
     "backgroundOpacity": { "type": "number", "minimum": 0, "maximum": 1 },
     "images": {

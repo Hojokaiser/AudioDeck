@@ -8,8 +8,16 @@ devices/<Vendor>/<Model>/
   app.json           sidebar: page order, headers, output switch                     (optional)
   panels/*.json      one file per page                                               (optional)
   presets/eq.json    equalizer presets                                               (optional)
+  layout.json        how the owner arranged the pages; AudioDeck adds it on sharing     (optional)
   images/            device.png and any pictures the pages use                       (optional)
 ```
+
+What the device can do and how its pages are arranged are two separate files for users:
+
+- **Hardware file** (`.hardware.zip`, under My devices): this folder without `layout.json`.
+- **Layout file** (`.layout.json`, under Edit): order, names, sizes, looks and groups only. It changes nothing on the device and also opens on another one; parts that device doesn't have are left out.
+
+**Share** puts both in one .zip for the library.
 
 If a profile has no panels, AudioDeck generates an "All values" page from `device.json`. So you can start with a single file.
 
@@ -20,7 +28,7 @@ Before you start: volume, speaker setup, sockets, the equalizer and the driver's
 ## Fastest start: Teach a device
 
 1. Open **Teach a device** and pick your device.
-2. Follow the steps: name it, record what the maker's app sends while you change one setting (USBPcap on Windows), and AudioDeck works out the packet.
+2. Follow the steps: name it, record what the maker's app sends while you change one setting (with USBPcap on Windows, with the kernel's `usbmon` on Linux; a `.pcap` recording from someone else works too), and AudioDeck works out the packet.
 3. Try the setting, then share the profile or keep editing its files:
    - Linux: `~/.local/share/AudioDeck/profiles`, or `~/.var/app/<app-id>/data/AudioDeck/profiles` in the Flatpak.
    - Windows: `%LOCALAPPDATA%\AudioDeck\profiles`.
@@ -36,7 +44,7 @@ AUDIODECK_PROFILES=~/src/audiodeck-profiles audiodeck
 
 ```jsonc
 {
-  "$schema": "../../../schema/device.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/device.schema.json",
   "vendor": "Creative Labs",
   "model": "Sound Blaster X7",
   "version": "1.0.0",
@@ -68,11 +76,28 @@ AUDIODECK_PROFILES=~/src/audiodeck-profiles audiodeck
 }
 ```
 
+### What the device is
+
+```jsonc
+"type": "headset",                  // sound-card, headset, headphones, earphones or microphone
+"wear": ["headset", "over-ear"],    // what it can be, the usual one first: headset, over-ear, in-ear
+"sockets": []                       // it has none, only its USB plug
+```
+
+This decides what the **Headphones** picture offers. The example is a headset whose microphone comes off, so it can never be in-ear. Anything can be plugged into a sound card or an amplifier, so those offer all three. Without these lines AudioDeck guesses from the device's name.
+
+A socket is `{ "name": "Headphones", "place": "front", "color": "green", "out": true, "digital": false }`; only the name is required. Without `sockets` AudioDeck shows what the computer finds.
+
+All of this can be clicked together in the app: **Edit**, then **What is this device?**
+
+A profile may consist of just this and a `match` rule.
+
 ### Match rules
 
 | bus | fields | example |
 |---|---|---|
 | `usb-hid` | `vid`, `pid` (hex), `interface` (optional) | `{ "bus": "usb-hid", "vid": "041E", "pid": "323A", "interface": 4 }` |
+| `usb-audio` | `vid`, `pid`, for a USB device without a control interface | `{ "bus": "usb-audio", "vid": "1BCF", "pid": "28C4" }` |
 | `hda` | `vendor`, `codec` (`*` wildcards allowed) | `{ "bus": "hda", "vendor": "Realtek", "codec": "ALC1220" }` |
 
 An exact field match scores 4, a wildcard match scores 1, and a matching interface scores 4. A specific chip folder therefore beats a template.
@@ -167,15 +192,17 @@ A page is a title, a subtitle and sections. A section has a `style` (`card`, `he
 | control | binds | |
 |---|---|---|
 | `toggle` | `bind` | switch row |
-| `effect` | `toggle` + `level` | switch plus level, as a `slider` or a `knob` (`display`); sub-controls go in `items` |
+| `effect` | `toggle` + `level` | switch plus level; what belongs to the effect goes in `items`: a level such as a crossover gets one frame with it, and they move as one. The user picks how levels look (soundboard, knobs or sliders) for the whole app, so a profile can't |
 | `slider` | `bind` | `min`, `max`, `step`, `unit`, `scale` |
 | `segmented` | `bind` | `options` with `label` and an optional `value` / `icon` |
 | `choice` | `bind` | big picture cards, `options` with `image` or `icon` |
 | `eq` | `bands`, `enable`, `preamp` | graphic EQ, any number of bands, presets from `presets/eq.json` |
 | `tiles` | `items` | shortcuts to other pages (`panel`), with an optional `toggle` |
-| `speakers` | `bind` (layout), `mode`, `output`, `levels`, `polarity` | top-down room view: click speakers to add or remove them, and click a speaker to calibrate it. The layout number is 1 + sub + 2×centre + 4×rear |
+| `speakers` | `bind` (layout), `mode`, `output`, `levels`, `polarity` | top-down room view: click speakers to add or remove them, and click a speaker to calibrate it. With `mode`, the layout and the card's Linux profile follow each other. The layout number is 1 + sub + 2×centre + 4×rear |
 | `device` | none | device picture, name and connection status |
 | `text` `image` `button` | none | `button` runs `panel` or `action` (`refresh`, `reload-ui`, `open-profiles`) |
+
+A section or control with `"when": { "bind": "Output", "is": "Speakers" }` is only shown while that setting has that value. Use it to keep speaker settings off the page while headphones play.
 
 A `toggle` with `"confirm": "message"` asks before switching on. Use it for anything that can harm hearing or hardware, such as high-gain headphone modes.
 
@@ -184,7 +211,7 @@ Icons are [Material Design Icons](https://pictogrammers.com/library/mdi/) names,
 ## Check your work
 
 ```sh
-audiodeck --validate devices/Creative\ Labs/X7
+audiodeck --validate library/devices/Creative\ Labs/Sound\ Blaster\ X7
 ```
 
 The validator reports:
@@ -210,13 +237,19 @@ audiodeck --check-capture capture.decoded.txt      # decode a USB capture with y
 
 ## Sharing
 
-The community repository holds `devices/<Vendor>/<Model>/` folders. Its CI runs `audiodeck --make-index . dist`, which creates:
-- one zip per device;
-- an `index.json` with SHA-256 checksums.
+Press **Share…** on the **My devices** page. AudioDeck saves your profile as a `.zip` and opens a GitHub page where you drop the file. You can also give the file to someone directly: they press **Install a profile file…**.
 
-In AudioDeck, **My devices** reads that index. Packs may contain only data (`.json .png .jpg .svg .webp .md .txt`), never code.
+Packs may contain only data (`.json .png .jpg .svg .webp .md .txt`), never code. AudioDeck refuses anything else.
 
-You can also give someone a zip of your folder. They import it on the **My devices** page.
+The library is the `library/devices/<Vendor>/<Model>/` folder of this repository. For maintainers:
+
+```sh
+./library.sh add file.zip   # unpack a profile that was handed in and check it
+./library.sh build          # one zip per device and index.json with SHA-256 sums, into dist/library
+./library.sh publish        # build, then put them on the library page
+```
+
+Raise `version` in `device.json` with every change, or nobody is offered the update.
 
 Only include pictures you are allowed to share. Manufacturer product photos are usually copyrighted, so draw your own or use a photo you took.
 

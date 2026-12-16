@@ -1,6 +1,11 @@
+pub mod edit;
+pub mod link;
 pub mod pages;
 pub mod panels;
 pub mod phones;
+pub mod setup;
 pub mod teach;
 pub mod theme;
 pub mod widgets;
+pub mod wifi;
+pub mod eq;

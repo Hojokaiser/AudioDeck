@@ -35,6 +35,7 @@ Linux is delivered as a Flatpak: see [packaging/flatpak](../packaging/flatpak/RE
 | `src/hid.rs` `src/session.rs` `src/template.rs` | USB devices with their own protocol |
 | `src/profile.rs` `src/packs.rs` | device profiles and downloads |
 | `src/learn.rs` `src/ui/teach.rs` | teaching a new device |
+| `src/layout.rs` `src/ui/edit.rs` | Edit: the user's order, names and sizes for each device |
 | `src/ui/` | pages, controls and skins |
 
 Two rules keep the app universal:

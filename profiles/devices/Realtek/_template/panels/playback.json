@@ -4,8 +4,8 @@
   "sections": [
     { "style": "card", "controls": [ { "type": "device", "text": "Onboard audio", "height": 90 } ] },
     { "title": "Main", "style": "card", "controls": [
-      { "type": "effect", "label": "Master", "icon": "VolumeHigh", "toggle": "MasterOn", "level": "MasterVolume", "scale": 1, "display": "slider" },
-      { "type": "effect", "label": "Headphones", "icon": "Headphones", "toggle": "HeadphoneOn", "level": "HeadphoneVolume", "scale": 1, "display": "slider" } ] },
+      { "type": "effect", "label": "Master", "icon": "VolumeHigh", "toggle": "MasterOn", "level": "MasterVolume", "scale": 1 },
+      { "type": "effect", "label": "Headphones", "icon": "Headphones", "toggle": "HeadphoneOn", "level": "HeadphoneVolume", "scale": 1 } ] },
     { "title": "Speaker channels", "style": "card", "controls": [
       { "type": "slider", "label": "Front", "bind": "FrontVolume", "unit": "%" },
       { "type": "slider", "label": "Surround", "bind": "SurroundVolume", "unit": "%" },

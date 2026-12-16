@@ -1,10 +1,9 @@
 //! Pictures of what the listener wears: over-ear headphones, a headset with a microphone arm, or earbuds (drawn in code).
-//! They carry no brand, and their trim follows the edition of the device.
+//! They carry no brand, and their trim has the colour of the app's theme.
 
 use super::theme::{Images, Palette, semi};
 use eframe::egui::epaint::{PathShape, PathStroke};
 use eframe::egui::*;
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phones { OverEar, Headset, InEar }
@@ -12,12 +11,7 @@ impl Phones {
     pub const ALL: [Phones; 3] = [Phones::OverEar, Phones::Headset, Phones::InEar];
     pub fn id(self) -> &'static str { match self { Phones::OverEar => "over-ear", Phones::Headset => "headset", Phones::InEar => "in-ear" } }
     pub fn name(self) -> &'static str { match self { Phones::OverEar => "Over-ear", Phones::Headset => "Headset", Phones::InEar => "In-ear" } }
-    /// Where the user's own picture is remembered.
-    pub fn picture_key(self) -> &'static str { match self { Phones::OverEar => "overEarImage", Phones::Headset => "headsetImage", Phones::InEar => "inEarImage" } }
 }
-
-/// Trim of the drawings, unless the device comes in an edition with another colour.
-pub const GOLD: Color32 = Color32::from_rgb(0xC9, 0xA2, 0x4B);
 
 type Stops<'a> = &'a [(u32, f32)];
 fn c(rgb: u32) -> Color32 { Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8) }
@@ -102,19 +96,12 @@ impl Art<'_> {
     }
 }
 
-/// The over-ear pictures: with a microphone arm (headset) or without, in gold and in red.
-/// Any other trim colour is painted over the red one.
+/// The over-ear pictures, with a microphone arm (headset) or without. Both are the same size on the same sheet.
+/// Their red trim is painted in the colour of the theme.
 fn picture(ctx: &Context, images: &mut Images, headset: bool, trim: Color32) -> Option<TextureHandle> {
-    let red = trim.r() as i32 - trim.g().max(trim.b()) as i32 > 110;
-    let gold = !red && near(trim, GOLD);
-    let file: &[u8] = match (headset, gold) {
-        (true, true) => include_bytes!("../../assets/phones/headset-gold.webp"), (true, false) => include_bytes!("../../assets/phones/headset-red.webp"),
-        (false, true) => include_bytes!("../../assets/phones/over-ear-gold.webp"), (false, false) => include_bytes!("../../assets/phones/over-ear-red.webp"),
-    };
-    let key = if red { "red".into() } else if gold { "gold".into() } else { trim.to_hex() };
-    images.built_in(ctx, &format!("phones {headset} {key}"), file, |px| if !red && !gold { for q in px.pixels_mut() { repaint(&mut q.0, trim); } })
+    let file: &[u8] = if headset { include_bytes!("../../assets/phones/headset.webp") } else { include_bytes!("../../assets/phones/over-ear.webp") };
+    images.built_in(ctx, &format!("phones {headset} {}", trim.to_hex()), file, |px| for q in px.pixels_mut() { repaint(&mut q.0, trim); })
 }
-fn near(a: Color32, b: Color32) -> bool { (0..3).all(|i| a[i].abs_diff(b[i]) < 12) }
 /// Red becomes `trim`, as bright as it was; greys and the bluish leather stay.
 fn repaint(q: &mut [u8; 4], trim: Color32) {
     let (r, other) = (q[0] as f32, q[1].max(q[2]) as f32);
@@ -152,38 +139,41 @@ fn in_ear(a: &Art, trim: Color32) {
     }
 }
 
+/// The picture alone, to choose it.
+pub fn thumbnail(ui: &mut Ui, p: &Palette, images: &mut Images, r: Rect, kind: Phones) {
+    let t = if kind == Phones::InEar { None } else { picture(ui.ctx(), images, kind == Phones::Headset, p.a) };
+    let Some(t) = t else { in_ear(&Art { q: ui.painter(), o: r.center(), k: r.height() / 290.0, turn: emath::Rot2::IDENTITY }, p.a); return };
+    let s = t.resolution_vec2();
+    ui.painter().image(t.id(), Rect::from_center_size(r.center(), s * (r.width() / s.x).min(r.height() / s.y)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+}
+
 /// The picture on its glowing "sound field". Returns 0 or 1 when the left or right side was clicked.
 /// `playing`: the side that is sounding now.
-#[allow(clippy::too_many_arguments)]
-pub fn show(ui: &mut Ui, p: &Palette, images: &mut Images, width: f32, kind: Phones, own: Option<&PathBuf>, surround: bool, trim: Color32, playing: Option<usize>) -> Option<usize> {
-    let (rect, r) = ui.allocate_exact_size(vec2(width, 360.0), Sense::click());
+pub fn show(ui: &mut Ui, p: &Palette, images: &mut Images, width: f32, kind: Phones, playing: Option<usize>) -> Option<usize> {
+    let trim = p.a;
+    let (rect, r) = ui.allocate_exact_size(vec2(width, super::widgets::map_height(p, width)), Sense::click());
+    let big = rect.height() / 360.0;
     let q = ui.painter_at(rect);
     let mid = rect.center() - vec2(0.0, 4.0);
     let field = Art { q: &q, o: mid, k: (rect.width() * 0.9).min(rect.height() * 0.92), turn: emath::Rot2::IDENTITY };
     field.glow(0.0, 0.0, 0.42, 0.36, p.a.gamma_multiply(0.4));
     for i in 1..=3 { q.add(epaint::EllipseShape::stroke(mid, vec2(0.16, 0.135) * field.k * i as f32, Stroke::new(if i == 3 { 1.6 } else { 1.0 }, p.a.gamma_multiply(0.4 - i as f32 * 0.1)))); }
-    if surround { for (x, y) in [(-0.38, -0.26), (0.38, -0.26), (0.0, -0.16), (-0.42, 0.24), (0.42, 0.24)] {
-        let (at, st) = (field.at(x, y), Stroke::new(1.3, p.a.gamma_multiply(0.5)));
-        let b = Rect::from_center_size(at, vec2(24.0, 32.0));
-        q.rect_filled(b, 6.0, p.a.gamma_multiply(0.07));
-        q.extend(Shape::dashed_line(&[b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom(), b.left_top()], st, 4.0, 4.0));
-        q.circle_stroke(at + vec2(0.0, 4.0), 5.5, st);
-    } }
-    if let Some(side) = playing { for i in 1..=3 { q.circle_stroke(mid + vec2(if side == 0 { -68.0 } else { 68.0 }, 56.0), 62.0 + 16.0 * i as f32, Stroke::new(2.0, p.a.gamma_multiply(0.75 - i as f32 * 0.2))); } }
-    let mine = own.and_then(|f| images.get(ui.ctx(), f));
+    if let Some(side) = playing { for i in 1..=3 { q.circle_stroke(mid + vec2(if side == 0 { -68.0 } else { 68.0 }, 56.0) * big, (62.0 + 16.0 * i as f32) * big, Stroke::new(2.0, p.a.gamma_multiply(0.75 - i as f32 * 0.2))); } }
     let label = |x: f32, y: f32| for (t, s) in [("L", -1.0), ("R", 1.0)] { q.text(mid + vec2(s * x, y), Align2::CENTER_CENTER, t, semi(12.0), p.text3); };
-    if let Some(t) = mine.clone().or_else(|| if kind == Phones::InEar { None } else { picture(ui.ctx(), images, kind == Phones::Headset, trim) }) {
+    if let Some(t) = if kind == Phones::InEar { None } else { picture(ui.ctx(), images, kind == Phones::Headset, trim) } {
         let s = t.resolution_vec2();
-        let k = (rect.width() * 0.62 / s.x).min((rect.height() - 40.0) / s.y);
-        field.glow(0.0, (s.y * k / 2.0 + 6.0) / field.k, s.x * k * 0.45 / field.k, 10.0 / field.k, Color32::from_black_alpha(80));
+        let k = (rect.width() * 0.62 / s.x).min((rect.height() - 40.0 * big) / s.y);
+        // without the microphone the picture ends higher on its sheet
+        let floor = if kind == Phones::OverEar { 555.0 / 607.0 - 0.5 } else { 0.5 };
+        field.glow(0.0, (s.y * k * floor + 6.0) / field.k, s.x * k * 0.45 / field.k, 10.0 / field.k, Color32::from_black_alpha(80));
         q.image(t.id(), Rect::from_center_size(mid + vec2(0.0, 4.0), s * k), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        if mine.is_none() { label(s.x * k / 2.0 + 16.0, 134.0); }
+        label(s.x * k / 2.0 + 16.0, 134.0 * big);
     } else {
-        let a = Art { q: &q, o: mid + vec2(0.0, 4.0), k: (rect.width() / 330.0).min(1.0), turn: emath::Rot2::IDENTITY };
+        let a = Art { q: &q, o: mid + vec2(0.0, 4.0), k: (rect.width() / 330.0).min(big), turn: emath::Rot2::IDENTITY };
         in_ear(&a, trim);
-        label(64.0 * a.k, 120.0);
+        label(64.0 * a.k, 120.0 * big);
     }
-    let hit = r.interact_pointer_pos().or(r.hover_pos()).filter(|m| m.distance(mid) < 190.0).map(|m| (m.x > mid.x) as usize);
+    let hit = r.interact_pointer_pos().or(r.hover_pos()).filter(|m| m.distance(mid) < 190.0 * big).map(|m| (m.x > mid.x) as usize);
     let clicked = r.clicked();
     if hit.is_some() { r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text_at_pointer("Click a side to test it"); }
     hit.filter(|_| clicked)
@@ -203,8 +193,9 @@ mod tests {
     }
     #[test]
     fn pictures_open() {
-        for f in [&include_bytes!("../../assets/phones/headset-gold.webp")[..], include_bytes!("../../assets/phones/headset-red.webp"), include_bytes!("../../assets/phones/over-ear-gold.webp"), include_bytes!("../../assets/phones/over-ear-red.webp")] {
-            assert!(image::load_from_memory(f).unwrap().to_rgba8().get_pixel(0, 0)[3] == 0);
+        for f in [&include_bytes!("../../assets/phones/headset.webp")[..], include_bytes!("../../assets/phones/over-ear.webp")] {
+            let i = image::load_from_memory(f).unwrap().to_rgba8();
+            assert!(i.dimensions() == (487, 607) && i.get_pixel(0, 0)[3] == 0);
         }
     }
 }

@@ -17,7 +17,7 @@ modules:
   # The runtime's PipeWire lacks the filter chain that the equalizer is made of. Kept apart in /app/pipewire, only the equalizer uses it.
   - name: pipewire
     buildsystem: meson
-    config-opts: [--prefix=/app/pipewire, --libdir=lib, --buildtype=release, -Dauto_features=disabled, '-Dsession-managers=[]', -Dspa-plugins=enabled, -Dsupport=enabled, -Daudioconvert=enabled, -Ddbus=enabled]
+    config-opts: [--prefix=/app/pipewire, --libdir=lib, --buildtype=release, -Dauto_features=disabled, '-Dsession-managers=[]', -Dspa-plugins=enabled, -Dsupport=enabled, -Daudioconvert=enabled, -Ddbus=enabled, -Draop=enabled]  # raop: AirPlay speakers
     post-install:
       # PipeWire lets a Flatpak change sound settings only when it calls itself a manager
       - install -d /app/pipewire/manager && sed 's/^context.properties = {/&\n    media.category = Manager/' /app/pipewire/share/pipewire/client.conf > /app/pipewire/manager/client.conf && grep -q Manager /app/pipewire/manager/client.conf

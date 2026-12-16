@@ -1,5 +1,5 @@
 {
-  "$schema": "../../../../schema/panel.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/panel.schema.json",
   "title": "Equalizer", "icon": "Equalizer", "subtitle": "Drag the points to shape the sound, or start from a preset.",
   "sections": [ { "style": "card", "controls": [
     { "type": "eq", "label": "Equalizer", "enable": "EqOn", "range": 12, "height": 320,

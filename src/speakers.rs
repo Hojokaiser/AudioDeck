@@ -36,6 +36,25 @@ pub fn find<'a>(modes: &'a [Mode], now: Option<&Mode>, socket: Socket, set: u32)
     modes.iter().filter(|m| m.socket == socket && m.set == set).min_by_key(|m| (m.compressed, if m.input == input { 0 } else if m.input.contains("analog") { 1 } else { 2 }))
 }
 
+/// The layout to use where the wanted one isn't offered: no speaker is left silent, and nothing is sent to one that isn't there if that can be helped.
+pub fn nearest(offered: &[u32], want: u32) -> Option<u32> {
+    offered.iter().copied().min_by_key(|s| ((want & !s).count_ones(), (s & !want).count_ones(), s & !want & !SUB))
+}
+
+/// "output:analog-stereo" of a mode; empty when it only records, or isn't made of an output and an input.
+pub fn output(id: &str) -> &str { let o = id.split('+').next().unwrap_or(""); if o.starts_with("output:") { o } else { "" } }
+/// "input:analog-stereo" of a mode; empty when it doesn't record.
+pub fn recorded(id: &str) -> &str { id.split('+').find(|x| x.starts_with("input:")).unwrap_or("") }
+pub fn input_name(input: &str) -> String {
+    match input.trim_start_matches("input:") {
+        "" => "Nothing (recording off)".into(),
+        x if x.starts_with("iec958") => "Optical / digital in".into(),
+        x if x.starts_with("analog") => "Microphone / line in".into(),
+        x if x.starts_with("mono") => "Microphone".into(),
+        x => x.replace('-', " "),
+    }
+}
+
 /// The layout closest to `now` in which the clicked speaker (`bit`) is switched over.
 pub fn toggled(offered: &[u32], now: u32, bit: u32) -> Option<u32> {
     let want = (now ^ bit) & bit;
@@ -61,6 +80,22 @@ mod tests {
         assert_eq!(m("output:hdmi-stereo").socket, Socket::Hdmi(0));
         assert!(m("output:iec958-ac3-surround-51").compressed);
         assert!(parse("off", true).is_none() && parse("pro-audio", true).is_none() && parse("input:analog-stereo", true).is_none());
+    }
+    #[test]
+    fn nearest_layout() {
+        let x7 = [0, 1, 5, 7, 6];
+        assert_eq!(nearest(&x7, 7), Some(7));
+        assert_eq!(nearest(&x7, REAR), Some(REAR | SUB)); // the rear pair keeps playing
+        assert_eq!(nearest(&x7, CENTRE), Some(REAR | CENTRE));
+        assert_eq!(nearest(&[0], 7), Some(0));
+        assert_eq!(nearest(&[], 7), None);
+    }
+    #[test]
+    fn halves() {
+        assert_eq!((output("output:analog-stereo+input:iec958-stereo"), recorded("output:analog-stereo+input:iec958-stereo")), ("output:analog-stereo", "input:iec958-stereo"));
+        assert_eq!((output("input:mono-fallback"), recorded("output:analog-stereo")), ("", ""));
+        assert_eq!((output("a2dp-sink"), output("off")), ("", ""));
+        assert_eq!(input_name("input:iec958-stereo"), "Optical / digital in");
     }
     #[test]
     fn keeps_recording() {

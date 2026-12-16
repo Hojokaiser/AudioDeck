@@ -1,9 +1,10 @@
 //! Pages described by JSON (panels/*.json) drawn with the app's controls.
 
+use super::edit::{Catalog, main_switch};
 use super::phones::{self, Phones};
 use super::theme::{Images, Palette, body, bold, semi};
 use super::widgets::{self as w, Range, Seg, Spk};
-use crate::icons;
+use crate::layout::Layout as Arranged;
 use crate::profile::{Profile, ValueDef, Variant};
 use crate::session::{Session, Val};
 use eframe::egui::{self, *};
@@ -25,8 +26,13 @@ pub struct PanelDef { pub id: String, pub title: String, pub icon: Option<String
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
-pub struct SectionDef { pub title: Option<String>, pub overline: Option<String>, pub description: Option<String>, pub icon: Option<String>, pub image: Option<String>, pub style: String, pub controls: Vec<ControlDef> }
-impl Default for SectionDef { fn default() -> Self { SectionDef { title: None, overline: None, description: None, icon: None, image: None, style: "card".into(), controls: vec![] } } }
+pub struct SectionDef { pub title: Option<String>, pub overline: Option<String>, pub description: Option<String>, pub icon: Option<String>, pub image: Option<String>, pub style: String, pub controls: Vec<ControlDef>, pub when: Option<When> }
+impl Default for SectionDef { fn default() -> Self { SectionDef { title: None, overline: None, description: None, icon: None, image: None, style: "card".into(), controls: vec![], when: None } } }
+
+/// Only shown while a setting has this value, e.g. speaker settings while the speakers play.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct When { pub bind: String, pub is: String }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -34,17 +40,29 @@ pub struct ControlDef {
     #[serde(rename = "type")] pub kind: String,
     pub label: Option<String>, pub description: Option<String>, pub icon: Option<String>, pub image: Option<String>, pub text: Option<String>,
     pub bind: Option<String>, pub toggle: Option<String>, pub level: Option<String>,
-    pub display: String, pub unit: Option<String>, pub min: f64, pub max: f64, pub step: f64, pub scale: Option<f64>, pub height: Option<f32>,
+    pub unit: Option<String>, pub min: f64, pub max: f64, pub step: f64, pub scale: Option<f64>, pub height: Option<f32>,
     pub panel: Option<String>, pub action: Option<String>,
     pub options: Vec<OptionDef>, pub items: Vec<ControlDef>, pub bands: Vec<String>, pub band_labels: Vec<String>,
     pub enable: Option<String>, pub preamp: Option<String>, pub range: f64, pub preamp_range: f64,
-    pub mode: Option<String>, pub output: Option<String>, pub levels: HashMap<String, String>, pub polarity: HashMap<String, String>, pub surround: Option<String>, pub confirm: Option<String>,
+    pub mode: Option<String>, pub output: Option<String>, pub levels: HashMap<String, String>, pub polarity: HashMap<String, String>, pub surround: Option<String>, pub confirm: Option<String>, pub when: Option<When>,
+    /// Its place in the catalog; empty for a part of another control.
+    #[serde(skip)] pub home: String,
+    /// The control it is a part of.
+    #[serde(skip)] pub parent: String,
+}
+impl ControlDef {
+    pub fn is_level(&self) -> bool { matches!(self.kind.as_str(), "effect" | "slider") }
+    fn style_id(&self) -> &str { if self.home.is_empty() { &self.parent } else { &self.home } }
+    /// Whether it can have a look, and a size, of its own.
+    pub fn styles(&self) -> (bool, bool) { (self.kind == "toggle" || self.is_level() || (self.kind == "speakers" && !self.levels.is_empty()), self.is_level() || matches!(self.kind.as_str(), "eq" | "speakers" | "image" | "device")) }
+    /// Names this control within its block.
+    pub fn key(&self) -> Option<&String> { self.bind.as_ref().or(self.toggle.as_ref()).or(self.level.as_ref()).or(self.bands.first()).or(self.label.as_ref()) }
 }
 impl Default for ControlDef {
     fn default() -> Self {
-        ControlDef { kind: String::new(), label: None, description: None, icon: None, image: None, text: None, bind: None, toggle: None, level: None, display: "auto".into(), unit: None, min: 0.0, max: 100.0, step: 1.0,
+        ControlDef { kind: String::new(), label: None, description: None, icon: None, image: None, text: None, bind: None, toggle: None, level: None, unit: None, min: 0.0, max: 100.0, step: 1.0,
             scale: None, height: None, panel: None, action: None, options: vec![], items: vec![], bands: vec![], band_labels: vec![], enable: None, preamp: None, range: 12.0, preamp_range: 6.0, mode: None, output: None,
-            levels: HashMap::new(), polarity: HashMap::new(), surround: None, confirm: None }
+            levels: HashMap::new(), polarity: HashMap::new(), surround: None, confirm: None, when: None, home: String::new(), parent: String::new() }
     }
 }
 
@@ -99,13 +117,15 @@ impl Hub {
     }
 }
 
-/// Over-ear, headset or in-ear.
-pub fn phone_kinds(ui: &mut Ui, p: &Palette, width: f32, now: Phones) -> Option<Phones> {
-    let segs: Vec<_> = Phones::ALL.iter().map(|k| Seg { label: k.name(), icon: None, on: *k == now }).collect();
-    w::segmented(ui, p, width, &segs).map(|i| Phones::ALL[i])
+/// Over-ear, headset or in-ear: those that the device can be. `width` is for all three.
+pub fn phone_kinds(ui: &mut Ui, p: &Palette, width: f32, can: &[Phones], now: Phones) -> Option<Phones> {
+    if can.len() < 2 { return None; }
+    let width = width * can.len() as f32 / 3.0;
+    let segs: Vec<_> = can.iter().map(|k| Seg { label: k.name(), icon: None, on: *k == now }).collect();
+    w::segmented(ui, p, width, &segs).map(|i| can[i])
 }
 
-pub enum Go { Page(String), Variant(String), Action(String), Confirm { message: String, key: String }, HeadphonePicture(Phones), HeadphoneDrawing(Phones), TestSide(usize), Pref(String, String) }
+pub enum Go { Page(String), Variant(String), Action(String), Confirm { message: String, key: String }, TestSide(usize), Speakers(u32), Pref(String, String) }
 
 pub struct Ctx<'a> {
     pub p: &'a Palette,
@@ -117,11 +137,21 @@ pub struct Ctx<'a> {
     pub presets: &'a [EqPreset],
     pub device_title: &'a str,
     pub device_icon: &'a str,
+    /// The device itself is a headset, headphones or earphones.
+    pub worn: bool,
     pub status: (&'a str, Color32),
     pub phones: Phones,
+    pub wear: &'a [Phones],
+    /// The user's own picture of the device.
+    pub device_picture: Option<std::path::PathBuf>,
+    /// How the user arranged this device's pages, and everything there is to arrange.
+    pub layout: &'a Arranged,
+    pub catalog: &'a Catalog,
+    pub edit: bool,
+    /// Where each control was drawn (catalog id, place), collected while editing.
+    pub spots: Vec<(String, Rect)>,
     /// The side a test sound is playing on.
     pub testing: Option<usize>,
-    pub headphone_picture: Option<std::path::PathBuf>,
     pub speaker: &'a mut Option<Spk>,
     pub go: &'a mut Vec<Go>,
 }
@@ -130,7 +160,10 @@ impl Ctx<'_> {
     fn usable(&self, keys: &[&Option<String>]) -> bool { keys.iter().filter_map(|k| k.as_ref()).any(|k| self.hub.has(k)) }
 
     /// Controls for things this particular card doesn't have are left out.
-    fn visible(&self, c: &ControlDef) -> bool {
+    fn visible(&self, c: &ControlDef) -> bool { self.fits(&c.when) && self.exists(c) }
+    /// Not known yet counts as yes.
+    fn fits(&self, w: &Option<When>) -> bool { w.as_ref().is_none_or(|w| self.hub.get(&w.bind).is_none_or(|v| v.text().eq_ignore_ascii_case(&w.is))) }
+    fn exists(&self, c: &ControlDef) -> bool {
         match c.kind.as_str() {
             "toggle" | "slider" | "segmented" | "choice" | "speakers" => c.bind.is_none() || self.usable(&[&c.bind]),
             "effect" => self.usable(&[&c.toggle, &c.level]),
@@ -144,44 +177,93 @@ impl Ctx<'_> {
         self.images.get(ui.ctx(), &path)
     }
 
-    pub fn panel(&mut self, ui: &mut Ui, d: &PanelDef) {
-        if let Some(t) = d.image.as_deref().and_then(|i| self.picture(ui, i)) { cover(ui, &t, 170.0, self.p.radius); ui.add_space(18.0); }
-        w::label(ui, &d.title, semi(26.0), self.p.text);
-        if let Some(s) = &d.subtitle { w::label(ui, s, body(13.5), self.p.text2); }
-        for s in &d.sections {
-            if !s.controls.is_empty() && !s.controls.iter().any(|c| self.visible(c)) { continue; }
-            self.section(ui, s);
-        }
+    /// What a block shows now, in the user's order and with the user's names.
+    fn list(&self, id: &str) -> Vec<ControlDef> {
+        let Some(b) = self.catalog.blocks.get(id) else { return vec![] };
+        self.layout.view(&format!("block/{id}"), &b.own).iter().filter_map(|c| self.catalog.controls.get(c)).filter(|c| self.fits(&c.when) && self.visible(&c.def))
+            .map(|c| ControlDef { label: self.layout.name(&c.def.home).map(String::from).or(c.def.label.clone()), ..c.def.clone() }).collect()
     }
-
-    fn section(&mut self, ui: &mut Ui, s: &SectionDef) {
+    /// Whether a block has something to show. One that the user emptied still counts while editing, so it can be filled again.
+    pub fn shows(&self, id: &str) -> bool {
+        let Some((b, s)) = self.catalog.section(self.panels, id) else { return false };
+        self.fits(&s.when) && (s.controls.is_empty() || !self.list(id).is_empty() || main_switch(s).is_some() || (self.edit && self.layout.view(&format!("block/{id}"), &b.own).is_empty()))
+    }
+    pub fn block(&mut self, ui: &mut Ui, id: &str) {
+        let Some((_, s)) = self.catalog.section(self.panels, id) else { return };
+        let (p, list) = (self.p, self.list(id));
+        if s.style == "hero" { if !self.edit { ui.add_space(20.0); } w::hero(ui, p, |ui| self.hero(ui, s, &list, self.layout.name(id))); return; }
+        // the bar above the block has the title while editing
+        if !self.edit { w::section(ui, p, self.layout.name(id).or(s.title.as_deref()).unwrap_or(""), s.description.as_deref()); }
+        if list.is_empty() && !s.controls.is_empty() { w::card(ui, p, |ui| w::caption(ui, p, "Nothing here yet. Add something below, or drag it here.")); return; }
+        self.parts(ui, &list, s.style == "card");
+    }
+    /// Controls the user put into one of AudioDeck's own blocks.
+    pub fn guests(&mut self, ui: &mut Ui, id: &str) {
+        let list = self.list(id);
+        if !list.is_empty() { ui.add_space(10.0); self.parts(ui, &list, true); }
+    }
+    fn parts(&mut self, ui: &mut Ui, list: &[ControlDef], card: bool) {
         let p = self.p;
-        if s.style == "hero" { ui.add_space(20.0); w::hero(ui, p, |ui| self.hero(ui, s)); return; }
-        w::section(ui, p, s.title.as_deref().unwrap_or(""), s.description.as_deref());
-        let list: Vec<_> = s.controls.iter().filter(|c| self.visible(c)).collect();
-        if !list.is_empty() && list.iter().all(|c| self.knobby(c)) { self.knob_tiles(ui, &list); return; }
-        if s.style == "board" {
-            let strips: Vec<_> = list.iter().copied().filter(|c| matches!(c.kind.as_str(), "effect" | "slider")).collect();
-            if !strips.is_empty() { self.board(ui, &strips); }
-            let rest: Vec<_> = list.iter().copied().filter(|c| !matches!(c.kind.as_str(), "effect" | "slider")).collect();
-            if rest.is_empty() { return; }
-            if !strips.is_empty() { ui.add_space(8.0); }
-            w::card(ui, p, |ui| for (i, c) in rest.iter().enumerate() { if i > 0 { w::separator(ui, p); } ui.push_id(i, |ui| self.control(ui, c)); });
-            return;
-        }
-        let card = s.style == "card";
+        let refs: Vec<_> = list.iter().collect();
+        let (levels, rest) = self.sort(&refs);
+        if !levels.is_empty() { w::card(ui, p, |ui| self.levels(ui, &levels, &rest)); return; }
         let body = |ui: &mut Ui, me: &mut Self| for (i, c) in list.iter().enumerate() {
             if i > 0 { if card { w::separator(ui, p) } else { ui.add_space(12.0) } }
-            ui.push_id(i, |ui| me.control(ui, c));
+            ui.push_id(&c.home, |ui| me.control(ui, c));
         };
         if card { w::card(ui, p, |ui| body(ui, self)) } else { body(ui, self) }
     }
 
-    fn knobby(&self, c: &ControlDef) -> bool { c.kind == "effect" && (c.display == "knob" || (c.display == "auto" && self.p.knobs)) }
-
-    fn hero(&mut self, ui: &mut Ui, s: &SectionDef) {
+    /// Levels, each with what belongs to it, and everything else.
+    fn sort(&self, list: &[&ControlDef]) -> (Vec<Vec<ControlDef>>, Vec<ControlDef>) {
+        let (mut levels, mut rest) = (vec![], vec![]);
+        for c in list {
+            if !c.is_level() { rest.push((*c).clone()); continue; }
+            let mut unit = vec![(*c).clone()];
+            for x in c.items.iter().filter(|x| self.visible(x)) {
+                let x = ControlDef { icon: x.icon.clone().or(c.icon.clone()), parent: c.home.clone(), home: String::new(), ..x.clone() };
+                // a level gets its place in the frame, a short choice goes under its level; anything bigger is named after it and follows
+                if x.is_level() || x.kind == "segmented" { unit.push(x) } else { rest.push(ControlDef { label: Some([c.label.as_deref(), x.label.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ")), ..x }) }
+            }
+            levels.push(unit);
+        }
+        (levels, rest)
+    }
+    fn levels(&mut self, ui: &mut Ui, levels: &[Vec<ControlDef>], rest: &[ControlDef]) {
         let p = self.p;
-        let main = s.controls.iter().find(|c| c.kind == "toggle" && c.label.is_none());
+        let each: Vec<(Palette, usize)> = levels.iter().map(|u| (self.drawn_as(&u[0]), u.iter().filter(|c| c.is_level()).count())).collect();
+        if rest.is_empty() { w::mixed(ui, p, &each, |ui, i| self.unit(ui, &levels[i])); return; }
+        w::mixed_and(ui, p, &each, |ui, i| match i {
+            Some(i) => self.unit(ui, &levels[i]),
+            None => for (i, c) in rest.iter().enumerate() { if i > 0 { w::separator(ui, p); } ui.push_id(("rest", i), |ui| self.control(ui, c)); },
+        });
+    }
+    /// A level and what belongs to it. They are one thing: moved, sized and removed together.
+    fn unit(&mut self, ui: &mut Ui, unit: &[ControlDef]) {
+        let p = self.drawn_as(&unit[0]);
+        let levels: Vec<_> = unit.iter().filter(|c| c.is_level()).collect();
+        let r = ui.scope(|ui| if levels.len() > 1 { w::unit(ui, &p, levels.len(), |ui, i| { ui.vertical(|ui| { self.strip(ui, levels[i]); if i == 0 { self.short_choices(ui, &p, unit); } }); }); } else { ui.vertical(|ui| { self.strip(ui, levels[0]); self.short_choices(ui, &p, unit); }); }).response.rect;
+        if self.edit && !unit[0].home.is_empty() { self.spots.push((unit[0].home.clone(), r)); }
+    }
+    fn short_choices(&mut self, ui: &mut Ui, p: &Palette, unit: &[ControlDef]) {
+        for c in unit.iter().filter(|c| c.kind == "segmented") {
+            let Some(k) = c.bind.clone() else { continue };
+            let now = self.hub.get(&k).cloned();
+            let names: Vec<_> = c.options.iter().map(|o| (o.label.clone(), true)).collect();
+            let cur = c.options.iter().find(|o| now.as_ref().is_some_and(|v| v.same(&o.val()))).map_or("Choose…".into(), |o| o.label.clone());
+            let name = c.label.clone().unwrap_or_else(|| "Type".into());
+            let hit = if p.look == super::theme::Look::Slider { ui.horizontal(|ui| { ui.add_space(24.0); ui.vertical(|ui| w::row(ui, p, None, &name, None, 170.0, |ui| w::dropdown(ui, &k, 170.0, &cur, &names))).inner }).inner } else {
+                ui.add_space(4.0);
+                let inset = (w::strip_width(p).unwrap_or(94.0) - 94.0).max(0.0) / 2.0;
+                ui.horizontal(|ui| { ui.add_space(inset); w::dropdown(ui, &k, 94.0, &cur, &names) }).inner
+            };
+            if let Some(i) = hit { let v = c.options[i].val(); self.hub.write(&k, v); }
+        }
+    }
+
+    fn hero(&mut self, ui: &mut Ui, s: &SectionDef, list: &[ControlDef], name: Option<&str>) {
+        let p = self.p;
+        let main = main_switch(s);
         let width = ui.available_width();
         let tw = width - 82.0 - if main.is_some() { 76.0 } else { 0.0 };
         let start = ui.cursor().min;
@@ -189,7 +271,7 @@ impl Ctx<'_> {
         let block = ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(start + vec2(82.0, 0.0), vec2(tw, 2000.0))).layout(Layout::top_down(Align::Min)), |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             if let Some(o) = &s.overline { w::overline(ui, p, o); }
-            if let Some(t) = &s.title { w::label(ui, t, semi(20.0), p.text); }
+            if let Some(t) = name.or(s.title.as_deref()) { w::label(ui, t, semi(20.0), p.text); }
             if let Some(d) = &s.description { w::label(ui, d, body(13.0), p.text2); }
         }).response.rect;
         let h = block.height().max(60.0);
@@ -203,33 +285,36 @@ impl Ctx<'_> {
             ui.scope_builder(UiBuilder::new().max_rect(r), |ui| self.toggle(ui, &c.bind, &c.confirm, s.title.as_deref().unwrap_or("")));
         }
         ui.advance_cursor_after_rect(Rect::from_min_size(start, vec2(width, h)));
-        for (i, c) in s.controls.iter().enumerate().filter(|(_, c)| !(c.kind == "toggle" && c.label.is_none())) { if self.visible(c) { ui.add_space(10.0); ui.push_id(i, |ui| self.control(ui, c)); } }
+        for c in list { ui.add_space(10.0); ui.push_id(&c.home, |ui| self.control(ui, c)); }
     }
 
-    fn toggle(&mut self, ui: &mut Ui, key: &Option<String>, confirm: &Option<String>, name: &str) {
+    fn toggle(&mut self, ui: &mut Ui, key: &Option<String>, confirm: &Option<String>, name: &str) { let p = self.p.clone(); self.toggle_as(ui, &p, key, confirm, name) }
+    /// On or off, in the look this item has.
+    fn toggle_as(&mut self, ui: &mut Ui, p: &Palette, key: &Option<String>, confirm: &Option<String>, name: &str) {
         let Some(k) = key else { return };
         let mut on = self.hub.get(k).is_some_and(Val::on);
         let ok = self.hub.has(k);
-        ui.add_enabled_ui(ok, |ui| if w::switch(ui, self.p, &mut on, name).changed() {
+        ui.add_enabled_ui(ok, |ui| if w::switch(ui, p, &mut on, name).changed() {
             match confirm { Some(m) if on => self.go.push(Go::Confirm { message: m.clone(), key: k.clone() }), _ => self.hub.write(k, Val::Bool(on)) }
         });
     }
 
-    fn slide(&mut self, ui: &mut Ui, width: f32, key: &Option<String>, r: &Range, scale: f64, name: &str) -> f64 {
-        let Some(k) = key else { return 0.0 };
-        let mut v = self.hub.get(k).map_or(r.min, |v| v.num() / scale);
-        ui.add_enabled_ui(self.hub.has(k), |ui| if w::slider(ui, self.p, width, &mut v, r, name).changed() { self.hub.write(k, Val::Num(v * scale)); });
-        v
-    }
+    /// The palette for one control: its own look and size, else those around it.
+    fn drawn_as(&self, c: &ControlDef) -> Palette { self.p.styled(&self.layout.style(c.style_id())) }
 
     pub fn control(&mut self, ui: &mut Ui, c: &ControlDef) {
+        if !self.edit || c.home.is_empty() { self.draw(ui, c); return; }
+        let r = ui.scope(|ui| self.draw(ui, c)).response.rect;
+        // levels say themselves where they are
+        if !c.is_level() { self.spots.push((c.home.clone(), r)); }
+    }
+    fn draw(&mut self, ui: &mut Ui, c: &ControlDef) {
         let p = self.p;
         let label = c.label.clone().unwrap_or_default();
         let (icon, desc) = (c.icon.as_deref(), c.description.as_deref());
         match c.kind.as_str() {
-            "toggle" => w::row(ui, p, icon, &label, desc, 50.0, |ui| self.toggle(ui, &c.bind, &c.confirm, &label)),
-            "effect" => if self.knobby(c) { self.knob_tiles(ui, &[c]) } else { self.effect(ui, c) },
-            "slider" => self.slider(ui, c),
+            "toggle" => w::row(ui, p, icon, &label, desc, 50.0, |ui| { let mine = self.drawn_as(c); self.toggle_as(ui, &mine, &c.bind, &c.confirm, &label) }),
+            "effect" | "slider" => { let (levels, rest) = self.sort(&[c]); self.levels(ui, &levels, &rest); }
             "segmented" => self.segmented(ui, c),
             "choice" => self.choice(ui, c),
             "tiles" => self.tiles(ui, c),
@@ -237,7 +322,7 @@ impl Ctx<'_> {
             "speakers" => self.speakers(ui, c),
             "device" => self.device(ui, c),
             "text" => if c.label.is_none() && icon.is_none() { w::caption(ui, p, c.text.as_deref().unwrap_or("")) } else { w::row(ui, p, icon, &label, c.text.as_deref().or(desc), 0.0, |_| {}) },
-            "image" => if let Some(t) = c.image.as_deref().and_then(|i| self.picture(ui, i)) { cover(ui, &t, c.height.unwrap_or(200.0), p.radius) },
+            "image" => if let Some(t) = c.image.as_deref().and_then(|i| self.picture(ui, i)) { cover(ui, &t, c.height.unwrap_or(200.0) * self.drawn_as(c).scale, p.radius) },
             "button" => {
                 let text = c.text.clone().unwrap_or_else(|| label.clone());
                 let mut hit = false;
@@ -252,40 +337,6 @@ impl Ctx<'_> {
         if let Some(x) = &c.panel { self.go.push(Go::Page(x.clone())) } else if let Some(a) = &c.action { self.go.push(Go::Action(a.clone())) }
     }
 
-    /// "72 %", plus the real level in dB when the driver knows it.
-    fn level_text(&self, key: &Option<String>, shown: String) -> String {
-        match key.as_ref().and_then(|k| self.hub.db.get(k)) { Some(db) if *db < -90.0 => format!("{shown} · off"), Some(db) => format!("{shown} · {db:.0} dB"), None => shown }
-    }
-
-    fn effect(&mut self, ui: &mut Ui, c: &ControlDef) {
-        let p = self.p;
-        let label = c.label.clone().unwrap_or_default();
-        w::row(ui, p, c.icon.as_deref(), &label, c.description.as_deref(), 50.0, |ui| self.toggle(ui, &c.toggle, &c.confirm, &label));
-        let indent = if c.icon.as_deref().is_some_and(|i| icons::glyph(i).is_some()) { w::ICON_BOX } else { 0.0 };
-        let off = self.hub.on(&c.toggle) == Some(false);
-        ui.horizontal(|ui| {
-            if off { ui.multiply_opacity(0.5); }
-            ui.add_space(indent);
-            let width = ui.available_width() - 96.0;
-            let v = self.slide(ui, width, &c.level, &w::PERCENT, c.scale.unwrap_or(0.01), &label);
-            let t = self.level_text(&c.level, format!("{v:.0}%"));
-            value_text(ui, p, &t);
-        });
-        for (i, s) in c.items.iter().enumerate() { if !self.visible(s) { continue; } ui.add_space(4.0); ui.horizontal(|ui| { ui.add_space(indent); ui.push_id(i, |ui| ui.vertical(|ui| self.control(ui, s))); }); }
-    }
-
-    /// Channel strips side by side, like a mixing desk.
-    fn board(&mut self, ui: &mut Ui, list: &[&ControlDef]) {
-        let p = self.p;
-        w::card(ui, p, |ui| {
-            let n = (ui.available_width() / w::STRIP).floor().max(1.0) as usize;
-            for (i, row) in list.chunks(n).enumerate() {
-                if i > 0 { w::separator(ui, p); }
-                ui.push_id(i, |ui| w::strips(ui, p, row.len(), |ui, i| self.strip(ui, row[i])));
-            }
-        });
-    }
-
     fn strip(&mut self, ui: &mut Ui, c: &ControlDef) {
         let effect = c.kind == "effect";
         let (switch, level) = if effect { (&c.toggle, &c.level) } else { (&None, &c.bind) };
@@ -295,66 +346,11 @@ impl Ctx<'_> {
         let mut v = level.as_ref().and_then(|k| self.hub.get(k)).map_or(range.min, |v| v.num() / scale);
         let note = level.as_ref().and_then(|k| self.hub.db.get(k)).map_or(String::new(), |db| if *db < -90.0 { "off".into() } else { format!("{db:.0} dB") });
         let s = w::Strip { icon: c.icon.as_deref().unwrap_or("Tune"), label: c.label.as_deref().unwrap_or(""), hint: c.description.as_deref(), on, enabled: level.as_ref().is_some_and(|k| self.hub.has(k)),
-            unit: if range.max == 100.0 { "%" } else { "" }, range, note: Some(&note), button: switch.as_ref().map(|_| (if on { "On" } else { "Muted" }, on, true)) };
-        let (changed, clicked) = w::strip(ui, self.p, &s, &mut v);
+            unit: c.unit.as_deref().unwrap_or(if effect || range.max == 100.0 { "%" } else { "" }), range, note: (!note.is_empty()).then_some(note.as_str()), level: None, decibels: false, shine: false, button: switch.as_ref().map(|_| (if on { "On" } else if note.is_empty() { "Off" } else { "Muted" }, on, true)) };
+        let p = self.drawn_as(c);
+        let (changed, clicked) = w::strip(ui, &p, &s, &mut v);
         if changed && let Some(k) = level { self.hub.write(k, Val::Num(v * scale)); }
-        if clicked && let Some(k) = switch { self.hub.write(k, Val::Bool(!on)); }
-    }
-
-    fn knob_tiles(&mut self, ui: &mut Ui, list: &[&ControlDef]) {
-        let p = self.p;
-        let n = ((ui.available_width() + 14.0) / 268.0).floor().max(1.0) as usize;
-        let width = (ui.available_width() - 14.0 * (n - 1) as f32) / n as f32;
-        for (ri, r) in list.chunks(n).enumerate() {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                for (i, c) in r.iter().enumerate() {
-                    ui.push_id((ri, i), |ui| ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| w::card(ui, p, |ui| {
-                        let label = c.label.clone().unwrap_or_default();
-                        w::row(ui, p, c.icon.as_deref(), &label, None, 50.0, |ui| self.toggle(ui, &c.toggle, &c.confirm, &label));
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-                        let g = ui.painter().layout(c.description.clone().unwrap_or_default(), body(12.5), p.text2, r.width());
-                        ui.painter().galley(r.min, g, p.text2);
-                        ui.vertical_centered(|ui| if let Some(k) = &c.level {
-                            let scale = c.scale.unwrap_or(0.01);
-                            let mut v = self.hub.get(k).map_or(0.0, |v| v.num() / scale);
-                            let active = self.hub.on(&c.toggle).unwrap_or(true);
-                            if w::knob(ui, p, 156.0, &mut v, active, &label).changed() { self.hub.write(k, Val::Num(v * scale)); }
-                        });
-                        for (i, s) in c.items.iter().enumerate() { ui.push_id(i, |ui| self.control(ui, s)); }
-                    })));
-                }
-            });
-            ui.add_space(6.0);
-        }
-    }
-
-    fn slider(&mut self, ui: &mut Ui, c: &ControlDef) {
-        let p = self.p;
-        let label = c.label.clone().unwrap_or_default();
-        let range = Range { min: c.min, max: c.max, step: c.step };
-        let scale = c.scale.unwrap_or(1.0);
-        let text = |v: f64| { let n = if c.step < 1.0 { format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string() } else { format!("{v:.0}") }; match c.unit.as_deref() { Some(u @ ("%" | "°")) => n + u, Some(u) => format!("{n} {u}"), None => n } };
-        if c.icon.is_none() && c.description.is_none() {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(96.0_f32.min(ui.available_width() * 0.3), 24.0), Sense::hover());
-                let g = ui.painter().layout(label.clone(), body(13.0), p.text2, r.width());
-                ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, p.text2);
-                let width = ui.available_width() - 96.0;
-                let v = self.slide(ui, width, &c.bind, &range, scale, &label);
-                let t = self.level_text(&c.bind, text(v));
-                value_text(ui, p, &t);
-            });
-            return;
-        }
-        w::row(ui, p, c.icon.as_deref(), &label, c.description.as_deref(), 0.0, |_| {});
-        ui.horizontal(|ui| {
-            ui.add_space(if c.icon.is_some() { w::ICON_BOX } else { 0.0 });
-            let width = ui.available_width() - 96.0;
-            let v = self.slide(ui, width, &c.bind, &range, scale, &label);
-            let t = self.level_text(&c.bind, text(v));
-            value_text(ui, p, &t);
-        });
+        if clicked && let Some(k) = switch { match &c.confirm { Some(m) if !on => self.go.push(Go::Confirm { message: m.clone(), key: k.clone() }), _ => self.hub.write(k, Val::Bool(!on)) } }
     }
 
     fn segmented(&mut self, ui: &mut Ui, c: &ControlDef) {
@@ -382,13 +378,15 @@ impl Ctx<'_> {
         let Some(k) = c.bind.clone() else { return };
         let now = self.hub.get(&k).cloned();
         let n = c.options.len().max(1);
-        let width = (ui.available_width() - 14.0 * (n - 1) as f32) / n as f32;
+        let per = (((ui.available_width() + 14.0) / 184.0) as usize).clamp(1, n);
+        let width = (ui.available_width() - 14.0 * (per - 1) as f32) / per as f32;
         let texts: Vec<_> = c.options.iter().map(|o| (ui.painter().layout(o.label.clone(), semi(16.0), p.text, width - 48.0), o.description.as_ref().map(|d| ui.painter().layout(d.clone(), body(12.5), p.text2, width - 48.0)))).collect();
         let h = texts.iter().map(|t| t.0.size().y + t.1.as_ref().map_or(0.0, |d| d.size().y + 6.0)).fold(0.0, f32::max) + 108.0;
         let mut hit = None;
-        ui.horizontal(|ui| {
+        let mut cards = c.options.iter().zip(texts).enumerate();
+        for _ in 0..n.div_ceil(per) { ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            for (i, (o, (t, d))) in c.options.iter().zip(texts).enumerate() {
+            for (i, (o, (t, d))) in cards.by_ref().take(per) {
                 let on = now.as_ref().is_some_and(|v| v.same(&o.val()));
                 let (r, resp) = ui.allocate_exact_size(vec2(width, h), Sense::click());
                 resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, &o.label));
@@ -403,7 +401,7 @@ impl Ctx<'_> {
                 if let Some(d) = d { q.galley(pos2(r.left() + 24.0, y + th + 6.0), d, p.text2); }
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() { hit = Some(i); }
             }
-        });
+        }); }
         if let Some(i) = hit { let v = c.options[i].val(); self.hub.write(&k, v); }
     }
 
@@ -416,7 +414,7 @@ impl Ctx<'_> {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 for item in chunk {
                     let panel = item.panel.as_ref().and_then(|x| self.panels.get(x));
-                    let title = item.label.clone().or(panel.map(|x| x.title.clone())).unwrap_or_default();
+                    let title = item.label.clone().or(item.panel.as_ref().and_then(|x| self.layout.name(x)).map(String::from)).or(panel.map(|x| x.title.clone())).unwrap_or_default();
                     let desc = item.description.clone().or(panel.and_then(|x| x.subtitle.clone())).unwrap_or_default();
                     let icon = item.icon.clone().or(panel.and_then(|x| x.icon.clone())).unwrap_or_else(|| "Tune".into());
                     let (r, resp) = ui.allocate_exact_size(vec2(width, 148.0), Sense::click());
@@ -450,7 +448,7 @@ impl Ctx<'_> {
         ui.horizontal(|ui| {
             w::label(ui, "Preset", body(13.0), p.text2);
             let names: Vec<_> = self.presets.iter().map(|x| (x.name.clone(), true)).collect();
-            if let Some(i) = w::dropdown(ui, "preset", 200.0, &cur, &names) { apply = Some(self.presets[i].gains.clone()); }
+            if let Some(i) = w::dropdown(ui, "preset", if ui.available_width() < 520.0 { 120.0 } else { 200.0 }, &cur, &names) { apply = Some(self.presets[i].gains.clone()); }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if w::button(ui, p, "Reset", Some("Restore"), false).clicked() { apply = Some(vec![0.0; c.bands.len()]); if let Some(k) = &c.preamp { self.hub.write(k, Val::Num(0.0)); } }
                 if c.enable.is_some() { self.toggle(ui, &c.enable, &None, "Equalizer"); ui.label(RichText::new(c.label.as_deref().unwrap_or("Equalizer")).font(semi(13.5))); }
@@ -458,21 +456,24 @@ impl Ctx<'_> {
         });
         if let Some(g) = apply { for (b, v) in c.bands.iter().zip(g) { self.hub.write(b, Val::Num(v)); } }
         let active = self.hub.on(&c.enable).unwrap_or(true);
-        if let Some(i) = w::eq_graph(ui, p, c.height.unwrap_or(300.0), &mut gains, &c.band_labels, c.range, active) { self.hub.write(&c.bands[i], Val::Num(gains[i])); }
+        if let Some(i) = w::eq_graph(ui, p, c.height.unwrap_or(300.0) * self.drawn_as(c).scale, &mut gains, &c.band_labels, c.range, active) { self.hub.write(&c.bands[i], Val::Num(gains[i])); }
         if c.preamp.is_some() {
             w::separator(ui, p);
-            self.slider(ui, &ControlDef { bind: c.preamp.clone(), label: Some("Level".into()), icon: Some("VolumeHigh".into()), description: Some("Raises or lowers the signal before the equalizer".into()), unit: Some("dB".into()), min: -c.preamp_range, max: c.preamp_range, step: 0.5, ..Default::default() });
+            self.control(ui, &ControlDef { kind: "slider".into(), bind: c.preamp.clone(), label: Some("Level".into()), icon: Some("VolumeHigh".into()), description: Some("Raises or lowers the signal before the equalizer".into()), unit: Some("dB".into()), min: -c.preamp_range, max: c.preamp_range, step: 0.5, ..Default::default() });
         }
     }
 
+    pub fn banner(&mut self, ui: &mut Ui, image: &str) { if let Some(t) = self.picture(ui, image) { cover(ui, &t, 170.0, self.p.radius); ui.add_space(18.0); } }
     pub fn device_art(&mut self, ui: &mut Ui, r: Rect) {
         let img = self.variant.and_then(|v| v.image.clone()).or_else(|| self.profile.and_then(|x| x.image.clone()));
-        if let Some(t) = img.and_then(|i| self.picture(ui, &i)) {
+        let mine = self.device_picture.as_ref().and_then(|f| self.images.get(ui.ctx(), f));
+        if let Some(t) = mine.or_else(|| img.and_then(|i| self.picture(ui, &i))) {
             let s = t.resolution_vec2();
             let k = (r.width() / s.x).min(r.height() / s.y);
             ui.painter().image(t.id(), Rect::from_center_size(r.center(), s * k), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             return;
         }
+        if self.worn { super::phones::thumbnail(ui, self.p, self.images, r, self.phones); return; }
         let b = Rect::from_center_size(r.center(), vec2((r.height() * 1.7).min(r.width()), r.height() * 0.92));
         w::gradient(ui.painter(), b, self.p.radius, Color32::from_rgb(0x30, 0x33, 0x3C), Color32::from_rgb(0x14, 0x15, 0x19), vec2(0.0, 1.0));
         w::icon_at(ui.painter(), b.center(), self.device_icon, r.height() * 0.45, self.p.a);
@@ -480,7 +481,7 @@ impl Ctx<'_> {
 
     fn device(&mut self, ui: &mut Ui, c: &ControlDef) {
         let p = self.p;
-        let h = c.height.unwrap_or(120.0);
+        let h = c.height.unwrap_or(120.0) * self.drawn_as(c).scale;
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2((h * 1.15).min(ui.available_width() * 0.4), h), Sense::hover());
             self.device_art(ui, r);
@@ -519,34 +520,33 @@ impl Ctx<'_> {
     }
 
     fn speakers(&mut self, ui: &mut Ui, c: &ControlDef) {
-        let p = self.p;
+        let styled = self.drawn_as(c);
+        let p = &styled;
         let Some(key) = c.bind.clone() else { return };
         let on_phones = c.output.as_ref().and_then(|k| self.hub.get(k)).is_some_and(|v| v.text().eq_ignore_ascii_case("headphones"));
         let total = ui.available_width();
         let side = 250.0;
-        let map_w = (total - side - 24.0).max(300.0);
+        let narrow = total < side + 324.0;
+        let map_w = if narrow { total } else { total - side - 24.0 };
         if on_phones {
             let vs = self.hub.on(&c.surround).unwrap_or(false);
-            ui.horizontal_top(|ui| {
-                let trim = self.variant.and_then(|v| v.colors.get(1)).and_then(|x| super::theme::parse_color(x)).unwrap_or(phones::GOLD);
-                if let Some(side) = phones::show(ui, p, self.images, map_w, self.phones, self.headphone_picture.as_ref(), vs, trim, self.testing) { self.go.push(Go::TestSide(side)); }
+            w::beside(ui, narrow, |ui| {
+                if let Some(side) = phones::show(ui, p, self.images, map_w, self.phones, self.testing) { self.go.push(Go::TestSide(side)); }
                 ui.vertical(|ui| {
                     w::overline(ui, p, "Headphones");
                     w::label(ui, self.phones.name(), bold(34.0), p.a);
                     w::label(ui, if vs { "Stereo · virtual surround on" } else { "Stereo" }, semi(15.0), p.text);
-                    if let Some(k) = phone_kinds(ui, p, 240.0, self.phones) { self.go.push(Go::Pref("headphoneType".into(), k.id().into())); }
-                    w::caption(ui, p, if self.phones == Phones::InEar { "Earphones are very sensitive. Keep High gain off to avoid hiss and sudden loud sound." } else { "Studio headphones of 150–600 Ω may need High gain on the Headphones page." });
+                    if let Some(k) = phone_kinds(ui, p, 240.0, self.wear, self.phones) { self.go.push(Go::Pref("headphoneType".into(), k.id().into())); }
+                    w::caption(ui, p, if self.phones == Phones::InEar { "Earphones are very sensitive. Keep High gain off to avoid hiss and sudden loud sound." } else { "Studio headphones of 150–600 Ω may need High gain." });
                     w::caption(ui, p, "Click a side to test it. Your speaker layout is kept for when you switch back to speakers.");
-                    if w::button(ui, p, "Use my own picture…", Some("ImageOutline"), false).clicked() { self.go.push(Go::HeadphonePicture(self.phones)); }
-                    if self.headphone_picture.is_some() && w::button(ui, p, "Use the drawing", Some("Draw"), false).clicked() { self.go.push(Go::HeadphoneDrawing(self.phones)); }
                 });
             });
             return;
         }
         let layout = self.hub.get(&key).map_or(1, |v| v.num().round().clamp(1.0, 8.0) as u32);
         let mut new = None;
-        ui.horizontal_top(|ui| {
-            if let Some(s) = w::speaker_map(ui, p, map_w, layout, 7, self.speaker) { new = Some(((layout - 1) ^ s.bit()) + 1); }
+        w::beside(ui, narrow, |ui| {
+            if let (Some(s), _) = w::speaker_map(ui, p, map_w, layout, 7, self.speaker, None) { new = Some(((layout - 1) ^ s.bit()) + 1); }
             ui.vertical(|ui| {
                 w::overline(ui, p, "Speaker layout");
                 w::label(ui, &w::layout_name(layout), bold(40.0), p.a);
@@ -560,19 +560,16 @@ impl Ctx<'_> {
                     w::label(ui, spot.4, semi(14.5), p.text);
                     if let Some(k) = c.levels.get(spot.5) {
                         let mut v = self.hub.get(k).map_or(0.0, Val::num);
-                        ui.horizontal(|ui| {
-                            if w::slider(ui, p, side - 75.0, &mut v, &Range { min: -20.0, max: 20.0, step: 1.0 }, "Level").changed() { self.hub.write(k, Val::Num(v)); }
-                            ui.label(RichText::new(format!("{v:+.0} dB")).font(body(12.5)).color(p.text2));
-                        });
+                        let s = w::Strip { icon: "Speaker", label: "Level", hint: None, on: true, enabled: self.hub.has(k), range: Range { min: -20.0, max: 20.0, step: 1.0 }, unit: "dB", note: None, level: None, decibels: false, shine: false, button: None };
+                        if w::strip(ui, p, &s, &mut v).0 { self.hub.write(k, Val::Num(v)); }
                     }
                     if let Some(k) = c.polarity.get(spot.5) { ui.horizontal(|ui| { self.toggle(ui, &Some(k.clone()), &None, "Invert polarity"); w::caption(ui, p, "Invert polarity"); }); }
                 }
             });
         });
         if let Some(n) = new {
-            // the vendor's app sets the speaker mode (2 stereo, 4 multichannel) first, then the layout
-            if let Some(m) = &c.mode { self.hub.write(m, Val::Num(if n == 1 { 2.0 } else { 4.0 })); }
-            self.hub.write(&key, Val::Num(n as f64));
+            // the computer sends sound for the same speakers
+            if c.mode.is_some() { self.go.push(Go::Speakers(n - 1)); } else { self.hub.write(&key, Val::Num(n as f64)); }
         }
     }
 }

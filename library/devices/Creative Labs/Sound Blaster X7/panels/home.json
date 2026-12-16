@@ -1,5 +1,5 @@
 {
-  "$schema": "../../../../schema/panel.schema.json",
+  "$schema": "https://raw.githubusercontent.com/Hojokaiser/AudioDeck/main/profiles/schema/panel.schema.json",
   "title": "Home", "icon": "Home", "subtitle": "Your Sound Blaster X7 at a glance.",
   "sections": [
     { "style": "card", "controls": [ { "type": "device", "text": "Connected device", "height": 210,
