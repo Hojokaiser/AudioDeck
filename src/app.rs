@@ -726,6 +726,9 @@ impl eframe::App for App {
         self.pump();
         let p = self.pal.clone();
         Panel::left("side").exact_size(276.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.rail).inner_margin(Margin::symmetric(18, 16))).show(ui, |ui| self.sidebar(ui));
+        if self.edit.on && self.dev.is_some() {
+            Panel::right("elements").exact_size(300.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.rail).inner_margin(Margin::symmetric(14, 16))).show(ui, |ui| self.elements(ui));
+        }
         CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
             if let Some((t, tint)) = self.art(&ui.ctx().clone(), "background") {
                 let (r, s) = (ui.max_rect(), t.resolution_vec2());

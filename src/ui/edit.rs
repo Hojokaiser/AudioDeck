@@ -111,6 +111,8 @@ struct Drag { id: String, from: String, name: String }
 /// A place something can be dropped at. `across`: its neighbours are left and right of it. An empty `id` stands for the start of the list.
 struct Spot { list: String, id: String, rect: Rect, across: bool }
 struct Naming { id: String, own: String, text: String, fresh: bool,
+    /// A socket: what its hardware file says, changed in the window and saved with Done.
+    socket: Option<crate::profile::SocketDef>,
     /// The list it is in, and its look and size before. Only for blocks and controls.
     list: String, before: Style,
     /// The window goes to the left side, when the thing itself is on the right.
@@ -136,11 +138,21 @@ pub struct Edit {
     doors: Vec<(String, Rect)>,
     /// What is on a page right now. Everything else is offered to be added.
     used: HashSet<String>,
+    /// Typed into the search box of the Elements panel.
+    search: String,
 }
+
+/// Where something dragged out of the Elements panel comes from: a block, a control, a new socket or heading.
+const NEW_BLOCK: &str = "page/@elements";
+const NEW_CONTROL: &str = "block/@elements";
+const NEW_SOCKET: &str = "sockets-new";
+fn from_elements(list: &str) -> bool { list == NEW_BLOCK || list == NEW_CONTROL || list == NEW_SOCKET }
+/// One thing in the Elements panel: its id, name, the list it is dragged from and its group.
+struct El { id: String, name: String, from: &'static str, group: String, icon: &'static str }
 
 /// 0 groups, 1 pages in the side panel, 2 blocks, 3 controls. Only things of one sort change places.
 /// Things only move within their own kind of list: sockets stay among sockets.
-fn sort(list: &str) -> u8 { if list == "side" { 0 } else if list.starts_with("side/") { 1 } else if list.starts_with("page/") { 2 } else if is_sockets(list) { 4 } else { 3 } }
+fn sort(list: &str) -> u8 { if list == "side" { 0 } else if list.starts_with("side/") { 1 } else if list.starts_with("page/") { 2 } else if is_sockets(list) || list == NEW_SOCKET { 4 } else { 3 } }
 /// The list that holds the order of a device's sockets ("socket:" and its name) and the headings over them ("heading:").
 pub const SOCKETS: &str = "sockets";
 /// What a heading is called until the user names it: the hardware's place, or "New heading" for one the user added.
@@ -262,7 +274,7 @@ impl App {
                 let id = (1..).map(|n| format!("my {n}")).find(|x| !self.layout.lists.get("side").is_some_and(|l| l.order.contains(x))).unwrap();
                 let own = self.edit.own.get("side").cloned().unwrap_or_default();
                 self.arrange(|l| l.put("side", &own, &id, &At::End));
-                self.edit.naming = Some(Naming { id: format!("side/{id}"), own: "New group".into(), text: String::new(), fresh: true, list: String::new(), before: Style::default(), left: false });
+                self.edit.naming = Some(Naming { id: format!("side/{id}"), own: "New group".into(), text: String::new(), fresh: true, socket: None, list: String::new(), before: Style::default(), left: false });
             }
             return;
         }
@@ -346,7 +358,8 @@ impl App {
             "@sound/windows" => cfg!(windows),
             // choosing where sound goes belongs to "Default device" only
             "@sound/default" => self.set.follow, "@record/talk" => self.set.follow,
-            "@speakers/sockets" => self.jacks_of(&d).iter().any(|j| j.out), "@record/sockets" => self.jacks_of(&d).iter().any(|j| !j.out),
+            // while editing an empty one shows, so sockets can be added to it
+            "@speakers/sockets" => self.jacks_of(&d).iter().any(|j| j.out) || (self.edit.on && has(Dir::Out)), "@record/sockets" => self.jacks_of(&d).iter().any(|j| !j.out) || (self.edit.on && (has(Dir::In) || self.can_record(&d))),
             "@speakers/hear" => !b.own.is_empty() || !self.hear_controls(&d).is_empty(),
             "@effects/mic" => self.fx == Support::Yes && self.fx_now().is_some_and(|x| x.0.dir == Dir::In),
             _ => self.fx == Support::Yes && (has(Dir::Out) || has(Dir::In)),
@@ -432,22 +445,8 @@ impl App {
         }
         if !self.edit.on { return; }
         ui.add_space(20.0);
-        // only what is on no page: it leaves the list when added and comes back when taken off; this page's own first
-        let used = std::mem::take(&mut self.edit.used);
-        let mut more: Vec<String> = self.catalog.blocks.keys().filter(|b| !used.contains(*b)).cloned().collect();
-        self.edit.used = used;
-        more.retain(|b| self.block_shows(b));
-        more.sort_by_key(|b| self.catalog.blocks[b].page != page);
-        if ids.is_empty() { w::card(ui, &p, |ui| w::caption(ui, &p, "This page is empty. Add a block to it.")); ui.add_space(10.0); }
-        if more.is_empty() {
-            w::caption(ui, &p, "Every block is on a page. Take one off with its cross and it waits here, ready to be added to any page.");
-        } else {
-            // a page this device doesn't show, such as AudioDeck's own one that the device's page replaces, isn't named
-            let shown: HashSet<String> = self.side().0.into_iter().flat_map(|g| g.items).map(|i| i.0).collect();
-            let names: Vec<_> = more.iter().map(|b| { let x = &self.catalog.blocks[b]; (format!("{}  ·  {}", self.called(b, &x.name), if shown.contains(&x.page) { format!("from {}", self.page_name(&x.page)) } else { "extra from AudioDeck".into() }), true) }).collect();
-            let title = if more.len() == 1 { "Add a block (1 not on any page)…".to_string() } else { format!("Add a block ({} not on any page)…", more.len()) };
-            if let Some(i) = w::dropdown(ui, "add block", 360.0, &title, &names) { self.arrange(|l| l.put(&key, &own, &more[i], &At::End)); }
-        }
+        if ids.is_empty() { w::card(ui, &p, |ui| w::caption(ui, &p, "This page is empty. Drag something onto it from Elements, on the right.")); }
+        self.spot(&key, "", Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 40.0)), false);
         ui.add_space(60.0);
     }
     fn page_name(&self, page: &str) -> String {
@@ -495,24 +494,11 @@ impl App {
             let sockets = if id == "@record/sockets" { SOCKETS_IN } else { SOCKETS };
             for (c, r) in spots { let list = if c.starts_with("socket:") || c.starts_with("heading:") { sockets.to_string() } else { key.clone() }; self.handle(ui, &list, &c, r.expand2(vec2(0.0, 2.0))); }
             if id == "@speakers/sockets" || id == "@record/sockets" {
+                // an empty list still takes sockets and headings dragged in
+                if !self.edit.spots.iter().any(|s| s.list == sockets) { self.spot(sockets, "", drawn, false); }
                 ui.add_space(8.0);
-                if w::button(ui, &p, "Add a heading", Some("Plus"), false).clicked() {
-                    let taken = |x: &String| self.layout.lists.get(sockets).is_some_and(|l| l.order.contains(x) || l.off.contains(x));
-                    let new = (1..).map(|n| format!("heading:my {n}")).find(|x| !taken(x)).unwrap();
-                    let own = self.edit.own.get(sockets).cloned().unwrap_or_default();
-                    self.arrange(|l| l.put(sockets, &own, &new, &At::End));
-                    self.change(&new, "New heading", "New heading", sockets);
-                }
-                w::caption(ui, &p, "Drag sockets under a heading. A heading holds the sockets after it.");
+                w::caption(ui, &p, "Drag sockets under a heading; a heading holds the sockets after it. New sockets and headings are in Elements, on the right. The pencil on a socket changes it.");
             }
-            let here = self.layout.view(&key, &own);
-            let mut more: Vec<(String, String)> = self.catalog.controls.iter().filter(|c| !here.contains(c.0) && !self.edit.used.contains(c.0)).filter(|c| self.hub_has(&c.1.def)).map(|c| (c.0.clone(), format!("{}  ·  from {}", self.called(c.0, &c.1.name), c.1.page))).collect();
-            more.sort_by_key(|c| !own.contains(&c.0));
-            if more.is_empty() { return; }
-            ui.add_space(8.0);
-            let names: Vec<_> = more.iter().map(|x| (x.1.clone(), true)).collect();
-            let title = if more.len() == 1 { "Add a control (1 free)…".to_string() } else { format!("Add a control ({} free)…", more.len()) };
-            if let Some(i) = w::dropdown(ui, ("add control", id), 280.0, &title, &names) { let c = more[i].0.clone(); self.bring(&key, &own, &c); }
         }).response.rect;
         ui.painter().set(edge, epaint::RectShape::new(inside, p.radius, p.bg.gamma_multiply(0.6), Stroke::new(1.0, p.a.gamma_multiply(0.55)), StrokeKind::Inside));
         self.spot(&list, id, inside, across);
@@ -536,7 +522,7 @@ impl App {
         // on a narrow one the icon sits between them
         let at = |n: f32| Rect::from_min_size(pos2(if across && n > 0.0 { r.left() + 2.0 } else { r.right() - 25.0 - n * 24.0 }, r.top() + 2.0), Vec2::splat(23.0));
         if small(ui, &p, at(1.0), "PencilOutline", &format!("Change {name}"), b.id.with("n")) { self.change(id, &usual, &name, list); }
-        // a socket is part of the device: it can move, but not go away
+        // a socket is part of the device: it goes away in its window, from the hardware file
         if socket { return; }
         if small(ui, &p, at(0.0), "Close", &format!("Remove {name}"), b.id.with("x")) { let own = self.edit.own.get(list).cloned().unwrap_or_default(); self.arrange(|l| l.take(list, &own, id)); }
         if self.styles(id).1 { self.grip(ui, id, r); }
@@ -576,7 +562,10 @@ impl App {
     // ================================================================ dragging, names, the bar on top
     fn spot(&mut self, list: &str, id: &str, rect: Rect, across: bool) { self.edit.spots.push(Spot { list: list.into(), id: id.into(), rect, across }); }
     fn rename(&mut self, id: &str, own: &str, now: &str) { self.change(id, own, now, ""); }
-    fn change(&mut self, id: &str, own: &str, now: &str, list: &str) { self.edit.naming = Some(Naming { id: id.into(), own: own.into(), text: now.into(), fresh: list.is_empty(), list: list.into(), before: self.layout.style(id), left: self.ctx.input(|i| i.pointer.latest_pos().is_some_and(|at| at.x > i.content_rect().center().x + 60.0)) }); }
+    fn change(&mut self, id: &str, own: &str, now: &str, list: &str) {
+        let socket = id.strip_prefix("socket:").and_then(|s| self.dev.clone().and_then(|d| self.socket_defs(&d).into_iter().find(|x| x.name == s)));
+        self.edit.naming = Some(Naming { id: id.into(), own: own.into(), text: now.into(), fresh: list.is_empty(), list: list.into(), socket, before: self.layout.style(id), left: self.ctx.input(|i| i.pointer.latest_pos().is_some_and(|at| at.x > i.content_rect().center().x + 60.0)) });
+    }
 
     /// Near the edge while dragging: the page moves along.
     pub fn edge_scroll(&self, ui: &mut Ui, view: Rect) {
@@ -631,7 +620,7 @@ impl App {
                 if let Some((to, name, _)) = all.iter().find(|x| takes(&x.0)).or(all.first()).cloned() {
                     let from = self.edit.own.get(&d.from).cloned().unwrap_or_default();
                     let own = self.own_list(&to);
-                    self.arrange(|l| l.hand_over((&d.from, &from), (&to, &own), &d.id));
+                    if from_elements(&d.from) { self.arrange(|l| l.put(&to, &own, &d.id, &At::End)); } else { self.arrange(|l| l.hand_over((&d.from, &from), (&to, &own), &d.id)); }
                     self.toast(format!("{} moved to {name}", d.name), false);
                 }
             } else if !stop && let Some((s, after)) = target {
@@ -639,7 +628,8 @@ impl App {
                 let (from, to) = (own(&d.from), own(&s.list));
                 let place = if s.id.is_empty() { self.layout.view(&s.list, &to).into_iter().find(|x| *x != d.id).map_or(At::End, At::Before) } else if after { At::After(s.id.clone()) } else { At::Before(s.id.clone()) };
                 let list = s.list.clone();
-                if list != d.from || s.id != d.id { self.arrange(|l| { if list != d.from { l.take(&d.from, &from, &d.id); } l.put(&list, &to, &d.id, &place); }); }
+                if d.from == NEW_SOCKET { self.new_socket(&d.id, &list, &place); }
+                else if list != d.from || s.id != d.id { self.arrange(|l| { if list != d.from && !from_elements(&d.from) { l.take(&d.from, &from, &d.id); } l.put(&list, &to, &d.id, &place); }); }
             }
         }
         self.item_window(ctx);
@@ -700,6 +690,29 @@ impl App {
                 s.size = (v as u16 != 100).then_some(v as u16);
             }
             if s != old { self.layout.set_style(&n.id, s); }
+            if let Some(s) = n.socket.as_mut() {
+                let seg = |ui: &mut Ui, label: &str, items: &[(&str, bool)]| { ui.add_space(10.0); w::label(ui, label, semi(14.0), p.text); w::segmented(ui, &p, wide, &items.iter().map(|x| Seg { label: x.0, icon: None, on: x.1 }).collect::<Vec<_>>()) };
+                if let Some(i) = seg(ui, "Sound goes", &[("Out", s.out), ("In", !s.out)]) { s.out = i == 0; }
+                if let Some(i) = seg(ui, "Where it is", &crate::ui::setup::PLACES.map(|x| (x.1, x.0 == s.place))) { s.place = crate::ui::setup::PLACES[i].0.into(); }
+                if let Some(i) = seg(ui, "Shape", &[("Round", !s.digital), ("Square", s.digital)]) { s.digital = i == 1; }
+                ui.add_space(10.0);
+                w::label(ui, "Colour", semi(14.0), p.text);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (name, c) in std::iter::once(("", [0x8A, 0x8F, 0x9A])).chain(crate::jacks::COLORS) {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(25.0), Sense::click());
+                        let on = s.color == name;
+                        let label = if name.is_empty() { "No colour" } else { name };
+                        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, label));
+                        ui.painter().circle(r.center(), 8.0, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0, p.text3));
+                        if on { ui.painter().circle_stroke(r.center(), 11.5, Stroke::new(2.0, p.a)); }
+                        if resp.on_hover_text(label).on_hover_cursor(CursorIcon::PointingHand).clicked() { s.color = name.into(); }
+                    }
+                });
+                w::caption(ui, &p, "These are saved in the device's hardware file, so they go along when you share it.");
+                ui.add_space(6.0);
+                if w::button(ui, &p, "Remove this socket", Some("Close"), false).clicked() { s.name.clear(); }
+            }
             if !places.is_empty() {
                 ui.add_space(10.0);
                 w::label(ui, "Move to", semi(14.0), p.text);
@@ -714,6 +727,13 @@ impl App {
             }).inner
         });
         let (save, back, cancel) = r.inner;
+        // a socket's hardware: Done keeps it, removing it takes it out of the device
+        if let Some(s) = n.socket.clone().filter(|_| save || back) {
+            let old = n.id.trim_start_matches("socket:").to_string();
+            let mut all = self.dev.clone().map(|d| self.socket_defs(&d)).unwrap_or_default();
+            if s.name.is_empty() { all.retain(|x| x.name != old); } else if let Some(x) = all.iter_mut().find(|x| x.name == old) { *x = s; }
+            self.set_sockets(all);
+        }
         if save || back || to.is_some() {
             let text = n.text.trim().to_string();
             let own = |l: &str| self.edit.own.get(l).cloned().unwrap_or_default();
@@ -766,6 +786,117 @@ impl App {
             }
         }
         v
+    }
+
+    // ================================================================ the Elements panel
+    /// Everything that can be put on a page and isn't on one: blocks, controls, new sockets and headings.
+    fn elements_list(&mut self) -> Vec<El> {
+        let used = self.in_use();
+        let speakers = self.catalog.speakers.clone().unwrap_or_else(|| "@speakers".into());
+        let shown: HashMap<String, String> = self.side().0.into_iter().flat_map(|g| g.items).map(|i| (i.0, i.1)).collect();
+        let mut v = vec![];
+        let blocks: Vec<(String, String, String)> = self.catalog.blocks.iter().filter(|b| !used.contains(b.0)).map(|(id, b)| (id.clone(), b.name.clone(), b.page.clone())).collect();
+        for (id, name, page) in blocks {
+            if !self.block_shows(&id) { continue; }
+            let (group, icon) = if id.starts_with("@mixer/") { ("Hardware mixer".to_string(), "TuneVertical") }
+                else if page == speakers { ("Speakers".into(), "Speaker") } else if page == "@record" { ("Recording".into(), "Microphone") } else if page == "@effects" { ("Equalizer & effects".into(), "Equalizer") }
+                else { (shown.get(&page).cloned().unwrap_or_else(|| self.page_name(&page)), "ViewDashboardOutline") };
+            v.push(El { name: self.called(&id, &name), id, from: NEW_BLOCK, group, icon });
+        }
+        let controls: Vec<(String, String, String)> = self.catalog.controls.iter().filter(|c| !used.contains(c.0) && self.hub_has(&c.1.def)).map(|(id, c)| (id.clone(), c.name.clone(), c.page.clone())).collect();
+        for (id, name, page) in controls { v.push(El { name: self.called(&id, &name), id, from: NEW_CONTROL, group: format!("Controls · {page}"), icon: "Tune" }); }
+        // new sockets and headings: always there, as many as you like
+        v.push(El { id: "heading:new".into(), name: "Heading".into(), from: NEW_SOCKET, group: "Sockets".into(), icon: "FormatTitle" });
+        for (i, (name, _, out, digital)) in crate::ui::setup::COMMON.iter().enumerate() {
+            v.push(El { id: format!("new:{i}"), name: (*name).into(), from: NEW_SOCKET, group: "Sockets".into(), icon: if *digital { "Square" } else if *out { "AudioInputStereoMinijack" } else { "Microphone" } });
+        }
+        v
+    }
+
+    /// The panel on the right while editing: what can be added, grouped and searchable, to drag onto a page or add with +.
+    pub fn elements(&mut self, ui: &mut Ui) {
+        let p = self.pal.clone();
+        w::label(ui, "Elements", semi(17.0), p.text);
+        w::caption(ui, &p, "Drag one onto the page, or press + to add it here. What you take off a page comes back to this list.");
+        ui.add_space(6.0);
+        ui.add(TextEdit::singleline(&mut self.edit.search).hint_text("Search").desired_width(ui.available_width()).margin(Margin::symmetric(10, 8)));
+        ui.add_space(8.0);
+        let q = self.edit.search.trim().to_lowercase();
+        let all: Vec<El> = self.elements_list().into_iter().filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q) || e.group.to_lowercase().contains(&q)).collect();
+        // the usual order of the pages first, then the device's own, the chip's, its controls and the sockets
+        let rank = |g: &str| match g { "Speakers" => 0, "Recording" => 1, "Equalizer & effects" => 2, "Hardware mixer" => 4, "Sockets" => 6, x if x.starts_with("Controls") => 5, _ => 3 };
+        let mut groups: Vec<String> = all.iter().map(|e| e.group.clone()).collect();
+        groups.dedup();
+        groups.sort_by_key(|g| rank(g));
+        groups.dedup();
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if all.is_empty() { w::caption(ui, &p, if q.is_empty() { "Everything is on a page." } else { "Nothing found." }); }
+            for g in groups {
+                ui.add_space(8.0);
+                w::overline(ui, &p, &g);
+                ui.add_space(2.0);
+                for e in all.iter().filter(|e| e.group == g) {
+                    let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click_and_drag());
+                    let hot = b.hovered() || b.dragged();
+                    ui.painter().rect(r, p.radius * 0.6, if hot { p.a.gamma_multiply(0.08) } else { p.card }, Stroke::new(1.0, if hot { p.a } else { p.text3.gamma_multiply(0.35) }), StrokeKind::Inside);
+                    w::icon_at(ui.painter(), pos2(r.left() + 16.0, r.center().y), e.icon, 17.0, if hot { p.a } else { p.text2 });
+                    let mut job = text::LayoutJob::simple_singleline(e.name.clone(), body(13.0), p.text);
+                    job.wrap = text::TextWrapping::truncate_at_width(r.width() - 70.0);
+                    let gl = ui.painter().layout_job(job);
+                    ui.painter().galley(pos2(r.left() + 32.0, r.center().y - gl.size().y / 2.0), gl, p.text);
+                    b.widget_info(|| WidgetInfo::labeled(Role::Button, true, &e.name));
+                    if b.drag_started() { self.edit.drag = Some(Drag { id: e.id.clone(), from: e.from.into(), name: e.name.clone() }); }
+                    let plus = Rect::from_center_size(pos2(r.right() - 17.0, r.center().y), Vec2::splat(25.0));
+                    if small(ui, &p, plus, "Plus", &format!("Add {} to this page", e.name), b.id.with("+")) { self.add_here(e); }
+                    b.on_hover_cursor(CursorIcon::Grab);
+                    ui.add_space(3.0);
+                }
+            }
+            ui.add_space(20.0);
+        });
+    }
+
+    /// The + of an element: to the end of this page, a control into its first block that holds controls, a socket into its sockets.
+    fn add_here(&mut self, e: &El) {
+        let page = self.page.clone();
+        match e.from {
+            NEW_BLOCK => {
+                if !self.side().0.into_iter().flat_map(|g| g.items).any(|i| i.0 == page) { self.toast("Open one of this device's pages first.", false); return; }
+                let (key, own) = (format!("page/{page}"), self.catalog.of_page(&page));
+                self.arrange(|l| l.put(&key, &own, &e.id, &At::End));
+            }
+            NEW_CONTROL => {
+                let all: Vec<_> = self.places(&e.id, NEW_CONTROL).into_iter().filter(|x| x.2 == page).collect();
+                let takes = |x: &str| x.strip_prefix("block/").is_some_and(|b| self.catalog.blocks.get(b).is_some_and(|b| !b.own.is_empty()));
+                match all.iter().find(|x| takes(&x.0)).or(all.first()).cloned() {
+                    Some((to, _, _)) => { let own = self.own_list(&to); self.bring(&to, &own, &e.id); }
+                    None => self.toast("This page has no block for controls. Drag the control into a block instead.", false),
+                }
+            }
+            _ => { let list = if page == "@record" { SOCKETS_IN } else { SOCKETS }; self.new_socket(&e.id, list, &At::End); }
+        }
+    }
+
+    /// A new heading, or a new socket in the device's hardware file, put into a sockets list.
+    fn new_socket(&mut self, what: &str, list: &str, at: &At) {
+        let own = self.edit.own.get(list).cloned().unwrap_or_default();
+        if what == "heading:new" {
+            let taken = |x: &String| self.layout.lists.get(list).is_some_and(|l| l.order.contains(x) || l.off.contains(x));
+            let new = (1..).map(|n| format!("heading:my {n}")).find(|x| !taken(x)).unwrap();
+            self.arrange(|l| l.put(list, &own, &new, at));
+            self.change(&new, "New heading", "New heading", list);
+            return;
+        }
+        let Some((name, color, out, digital)) = what.strip_prefix("new:").and_then(|i| i.parse::<usize>().ok()).and_then(|i| crate::ui::setup::COMMON.get(i)).copied() else { return };
+        let Some(d) = self.dev.clone() else { return };
+        let mut all = self.socket_defs(&d);
+        let name = (1..).map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") }).find(|x| !all.iter().any(|s| s.name == *x)).unwrap();
+        // the list says which way the sound goes, whatever the kind usually does
+        let out = if list == SOCKETS_IN { false } else if list == SOCKETS { true } else { out };
+        all.push(crate::profile::SocketDef { name: name.clone(), color: color.into(), out, digital, ..Default::default() });
+        self.arrange(|l| l.put(list, &own, &format!("socket:{name}"), at));
+        self.set_sockets(all);
+        self.toast(format!("{name} added to the device. The pencil on it changes it."), false);
     }
 
     // ================================================================ the layout as a file

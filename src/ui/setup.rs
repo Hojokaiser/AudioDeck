@@ -1,11 +1,11 @@
 //! "What is this device?": its name, type, sockets and screens. They are saved in its profile, so it can be shared.
 
 use super::pages::title;
-use super::theme::{Look, body, semi};
+use super::theme::{Look, body};
 use super::widgets::{self as w, Seg};
 use crate::app::App;
 use crate::detect::{Device, Kind};
-use crate::jacks::{self, COLORS};
+use crate::jacks;
 use crate::packs;
 use crate::profile::{Profile, SocketDef};
 use eframe::egui::*;
@@ -20,11 +20,11 @@ const WHAT: [(Kind, &str, &str); 5] = [
     (Kind::Earphones, "EarbudsOutline", "Earphones"), (Kind::Microphone, "Webcam", "Microphone or camera"),
 ];
 /// name, colour, output, digital
-const COMMON: [(&str, &str, bool, bool); 9] = [
+pub const COMMON: [(&str, &str, bool, bool); 9] = [
     ("Headphones", "", true, false), ("Microphone", "pink", false, false), ("Headset", "", true, false), ("Speakers", "green", true, false), ("Line in", "blue", false, false), ("Subwoofer", "orange", true, false),
     ("Optical out", "", true, true), ("Optical in", "", false, true), ("HDMI", "", true, true),
 ];
-const PLACES: [(&str, &str); 4] = [("", "Not set"), ("front", "Front"), ("back", "Back"), ("side", "Side")];
+pub const PLACES: [(&str, &str); 4] = [("", "Not set"), ("front", "Front"), ("back", "Back"), ("side", "Side")];
 
 /// The owner's own profile of this device, which can be changed. A general template for a chip doesn't count.
 fn own(d: &Device) -> Option<&Profile> { d.profile.as_deref().filter(|p| !p.is_template()) }
@@ -128,56 +128,11 @@ impl App {
             }
         });
 
-        w::section(ui, &p, "Sockets", Some("Holes you plug a cable into. The device's own USB plug doesn't count."));
+        w::section(ui, &p, "Sockets", None);
         w::card(ui, &p, |ui| {
-            if t.now.sockets.is_empty() {
-                ui.horizontal(|ui| { let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover()); w::icon_at(ui.painter(), r.center(), "Usb", 24.0, p.a); w::label(ui, "No sockets", semi(15.0), p.text); });
-            } else {
-                w::caption(ui, &p, "Click a socket to change or remove it.");
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    for (i, s) in t.now.sockets.iter().enumerate() {
-                        let place = PLACES.iter().find(|x| x.0 == s.place && !x.0.is_empty()).map_or(String::new(), |x| format!("{} · ", x.1));
-                        if w::socket_tile(ui, &p, &s.jack(), &format!("{place}{}", if s.out { "Out" } else { "In" }), t.pick == Some(i)).clicked() { t.pick = (t.pick != Some(i)).then_some(i); }
-                    }
-                });
-            }
-            if let Some(i) = t.pick.filter(|i| *i < t.now.sockets.len()) {
-                w::separator(ui, &p);
-                let s = &mut t.now.sockets[i];
-                w::row(ui, &p, None, "Name", None, 260.0, |ui| ui.add(TextEdit::singleline(&mut s.name).char_limit(40).desired_width(240.0).margin(Margin::symmetric(10, 8))));
-                let seg = |ui: &mut Ui, items: &[(&str, bool)], width: f32| w::segmented(ui, &p, width, &items.iter().map(|x| Seg { label: x.0, icon: None, on: x.1 }).collect::<Vec<_>>());
-                if let Some(n) = w::row(ui, &p, None, "Sound goes", None, 260.0, |ui| seg(ui, &[("Out", s.out), ("In", !s.out)], 180.0)) { s.out = n == 0; }
-                if let Some(n) = w::row(ui, &p, None, "Where it is", None, 330.0, |ui| seg(ui, &PLACES.map(|x| (x.1, x.0 == s.place)), 320.0)) { s.place = PLACES[n].0.into(); }
-                if let Some(n) = w::row(ui, &p, None, "Shape", None, 260.0, |ui| seg(ui, &[("Round", !s.digital), ("Square", s.digital)], 180.0)) { s.digital = n == 1; }
-                w::row(ui, &p, None, "Colour", None, 330.0, |ui| ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for (name, c) in std::iter::once(("", [0x8A, 0x8F, 0x9A])).chain(COLORS) {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(25.0), Sense::click());
-                        let on = s.color == name;
-                        let label = if name.is_empty() { "No colour" } else { name };
-                        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, label));
-                        ui.painter().circle(r.center(), 8.0, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0, p.text3));
-                        if on || resp.has_focus() { ui.painter().circle_stroke(r.center(), 11.5, Stroke::new(2.0, p.a)); }
-                        if resp.on_hover_text(label).on_hover_cursor(CursorIcon::PointingHand).clicked() { s.color = name.into(); }
-                    }
-                }));
-                if w::button(ui, &p, "Remove this socket", Some("Close"), false).clicked() { t.now.sockets.remove(i); t.pick = None; }
-            }
-            w::separator(ui, &p);
-            w::caption(ui, &p, "Add a socket");
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for (name, color, out, digital) in COMMON {
-                    if w::button(ui, &p, name, Some("Plus"), false).clicked() {
-                        t.now.sockets.push(SocketDef { name: name.into(), color: color.into(), out, digital, ..Default::default() });
-                        t.pick = Some(t.now.sockets.len() - 1);
-                    }
-                }
-            });
-            if t.now.sockets.len() > 1 && w::button(ui, &p, "Remove all sockets", Some("Close"), false).clicked() { t.now.sockets.clear(); t.pick = None; }
+            let n = t.now.sockets.len();
+            w::para(ui, &p, &if n == 0 { "No sockets yet. Add them in Edit mode, on Speakers or Recording.".to_string() } else { format!("{n} socket{}. Add, change and arrange them in Edit mode, on Speakers and Recording.", if n == 1 { "" } else { "s" }) });
         });
-
         }
 
         if !write {
@@ -206,6 +161,17 @@ impl App {
         if let Some(a) = save {
             match self.save_answers(&d, &a) { Ok(()) => { self.pages.setup = None; self.rescan(); self.toast("Saved", false); } Err(e) => self.toast(e, true) }
         }
+    }
+
+    /// The device's sockets as its hardware file has them (or AudioDeck's guess).
+    pub fn socket_defs(&self, d: &Device) -> Vec<SocketDef> { self.answers(d).sockets }
+    /// Changes the device's sockets in its hardware file, from Edit mode. Everything else stays as it is.
+    pub fn set_sockets(&mut self, sockets: Vec<SocketDef>) {
+        let Some(d) = self.dev.clone() else { return };
+        let mut a = self.answers(&d);
+        if a.sockets == sockets { return; }
+        a.sockets = sockets;
+        match self.save_answers(&d, &a) { Ok(()) => { self.pages.setup = None; self.rescan(); } Err(e) => self.toast(e, true) }
     }
 
     fn save_answers(&mut self, d: &Device, a: &Answers) -> Result<(), String> {

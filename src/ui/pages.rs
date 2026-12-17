@@ -380,7 +380,7 @@ impl App {
         let p = self.pal.clone();
         let Some(d) = &self.dev.clone() else { return };
         let all: Vec<_> = self.jacks_of(d).into_iter().filter(|j| j.out == out).collect();
-        if all.is_empty() { return; }
+        if all.is_empty() { if self.edit.on { w::card(ui, &p, |ui| w::caption(ui, &p, "No sockets yet. Drag one in from Elements, on the right.")); } return; }
         let senses = all.iter().any(|j| j.plugged.is_some());
         let list = if out { crate::ui::edit::SOCKETS } else { crate::ui::edit::SOCKETS_IN };
         self.head(ui, if out { "@speakers/sockets" } else { "@record/sockets" }, "Sockets", Some(if senses { "Changes as you plug things in or pull them out." } else { "This device doesn't tell the computer what is plugged in, so these are only listed." }));
@@ -417,7 +417,8 @@ impl App {
             }
         });
         if edit { self.drawn.extend(drawn); }
-        if w::button(ui, &p, "Not right? Change them", Some("PencilOutline"), false).clicked() { self.page = "@setup".into(); }
+        // sockets are changed in Edit mode, like everything else
+        if !edit && w::button(ui, &p, "Not right? Change them", Some("PencilOutline"), false).on_hover_text("Opens Edit mode: the pencil on a socket changes it, Elements adds new ones").clicked() { self.start_edit(); }
     }
 
     fn main_output(&self) -> Option<Endpoint> { let d = self.dev.as_ref()?; self.endpoints_of(d).into_iter().filter(|e| e.dir == Dir::Out).max_by_key(|e| (e.speakers.len(), e.default)) }
