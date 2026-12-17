@@ -366,16 +366,24 @@ impl App {
         if all.is_empty() { return; }
         let senses = all.iter().any(|j| j.plugged.is_some());
         self.head(ui, "@speakers/sockets", "Sockets", Some(if senses { "Changes as you plug things in or pull them out." } else { "This device doesn't tell the computer what is plugged in, so these are only listed." }));
+        // the device's own order is front panel first; the user can drag them into any order in Edit mode
+        let mut own = all.clone();
+        own.sort_by_key(|j| match j.place.as_str() { "Front panel" => 0, "Back panel" => 1, _ => 2 });
+        let own: Vec<String> = own.iter().map(|j| format!("socket:{}", j.name)).collect();
+        let order = self.view(crate::ui::edit::SOCKETS, &own);
+        // a name the user gave a socket in Edit mode, such as "Turntable"
+        let all: Vec<_> = order.iter().filter_map(|id| all.iter().find(|j| format!("socket:{}", j.name) == *id).map(|j| (id, j))).map(|(id, j)| { let mut j = j.clone(); j.name = self.called(id, &j.name); (id.clone(), j) }).collect();
+        let mut places: Vec<&str> = vec![];
+        for (_, j) in &all { if !places.contains(&j.place.as_str()) { places.push(&j.place); } }
+        let mut drawn = vec![];
         w::card(ui, &p, |ui| {
-            let mut places: Vec<&str> = vec![];
-            for j in &all { if !places.contains(&j.place.as_str()) { places.push(&j.place); } }
-            places.sort_by_key(|x| match *x { "Front panel" => 0, "Back panel" => 1, _ => 2 });
             for (i, at) in places.iter().enumerate() {
                 if i > 0 { ui.add_space(8.0); }
                 if !at.is_empty() { w::overline(ui, &p, at); ui.add_space(2.0); }
-                ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(8.0, 8.0); for j in all.iter().filter(|j| j.place == *at) { w::socket(ui, &p, j); } });
+                ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(8.0, 8.0); for (id, j) in all.iter().filter(|j| j.1.place == *at) { drawn.push((id.clone(), w::socket(ui, &p, j))); } });
             }
         });
+        if self.edit.on { self.drawn.extend(drawn); }
         if w::button(ui, &p, "Not right? Change them", Some("PencilOutline"), false).clicked() { self.page = "@setup".into(); }
     }
 

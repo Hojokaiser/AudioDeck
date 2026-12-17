@@ -121,7 +121,10 @@ pub struct Edit {
 }
 
 /// 0 groups, 1 pages in the side panel, 2 blocks, 3 controls. Only things of one sort change places.
-fn sort(list: &str) -> u8 { if list == "side" { 0 } else if list.starts_with("side/") { 1 } else if list.starts_with("page/") { 2 } else { 3 } }
+/// Things only move within their own kind of list: sockets stay among sockets.
+fn sort(list: &str) -> u8 { if list == "side" { 0 } else if list.starts_with("side/") { 1 } else if list.starts_with("page/") { 2 } else if list == SOCKETS { 4 } else { 3 } }
+/// The list that holds the order of a device's sockets; each one is called "socket:" and its name.
+pub const SOCKETS: &str = "sockets";
 
 pub struct Group { pub id: String, pub name: String, pub items: Vec<(String, String, String)> }
 
@@ -151,7 +154,7 @@ impl App {
     pub fn stop_edit(&mut self) { if let Some(p) = std::mem::take(&mut self.edit).back { self.page = p; } }
     /// The user's name for a page, else the usual one.
     pub fn called(&self, id: &str, usual: &str) -> String { self.layout.name(id).unwrap_or(usual).into() }
-    fn view(&mut self, list: &str, own: &[String]) -> Vec<String> {
+    pub fn view(&mut self, list: &str, own: &[String]) -> Vec<String> {
         if self.edit.on { self.edit.own.insert(list.into(), own.to_vec()); }
         self.layout.view(list, own)
     }
@@ -347,7 +350,7 @@ impl App {
             "@effects/switch" | "@effects/mic" | "@effects/eq" | "@effects/tone" => self.fx_block(ui, id),
             _ => { let spots = self.with_ctx(|c| { c.block(ui, id); std::mem::take(&mut c.spots) }); self.drawn = spots; }
         }
-        if ours { self.drawn = self.with_ctx(|c| { c.guests(ui, id); std::mem::take(&mut c.spots) }); }
+        if ours { let guests = self.with_ctx(|c| { c.guests(ui, id); std::mem::take(&mut c.spots) }); self.drawn.extend(guests); }
     }
 
     /// A page made of blocks, in the user's order and sizes.
@@ -435,7 +438,7 @@ impl App {
             self.edit.own.insert(key.clone(), own.clone());
             let spots = std::mem::take(&mut self.drawn);
             if spots.is_empty() { self.spot(&key, "", if theirs { drawn } else { drawn.with_min_y(drawn.bottom() - 12.0) }, false); }
-            for (c, r) in spots { self.handle(ui, &key, &c, r.expand2(vec2(0.0, 2.0))); }
+            for (c, r) in spots { let list = if c.starts_with("socket:") { SOCKETS.to_string() } else { key.clone() }; self.handle(ui, &list, &c, r.expand2(vec2(0.0, 2.0))); }
             let here = self.layout.view(&key, &own);
             let mut more: Vec<(String, String)> = self.catalog.controls.iter().filter(|c| !here.contains(c.0) && !self.edit.used.contains(c.0)).filter(|c| self.hub_has(&c.1.def)).map(|c| (c.0.clone(), format!("{}  ·  from {}", self.called(c.0, &c.1.name), c.1.page))).collect();
             more.sort_by_key(|c| !own.contains(&c.0));
@@ -454,9 +457,10 @@ impl App {
     /// Move, rename and remove one control inside a block.
     fn handle(&mut self, ui: &mut Ui, list: &str, id: &str, r: Rect) {
         let p = self.pal.clone();
-        let usual = self.catalog.controls.get(id).map_or(String::new(), |c| c.name.clone());
+        let usual = self.catalog.controls.get(id).map_or_else(|| id.strip_prefix("socket:").unwrap_or_default().to_string(), |c| c.name.clone());
         let name = self.called(id, &usual);
-        let across = r.width() < 240.0;
+        let socket = list == SOCKETS;
+        let across = socket || r.width() < 240.0;
         self.spot(list, id, r, across);
         let b = ui.interact(r, ui.scope_id().with(("handle", list, id)), Sense::drag());
         let hot = b.hovered() || b.dragged();
@@ -466,6 +470,8 @@ impl App {
         // on a narrow one the icon sits between them
         let at = |n: f32| Rect::from_min_size(pos2(if across && n > 0.0 { r.left() + 2.0 } else { r.right() - 25.0 - n * 24.0 }, r.top() + 2.0), Vec2::splat(23.0));
         if small(ui, &p, at(1.0), "PencilOutline", &format!("Change {name}"), b.id.with("n")) { self.change(id, &usual, &name, list); }
+        // a socket is part of the device: it can move, but not go away
+        if socket { return; }
         if small(ui, &p, at(0.0), "Close", &format!("Remove {name}"), b.id.with("x")) { let own = self.edit.own.get(list).cloned().unwrap_or_default(); self.arrange(|l| l.take(list, &own, id)); }
         if self.styles(id).1 { self.grip(ui, id, r); }
     }
@@ -528,7 +534,7 @@ impl App {
                 Some((near, after))
             });
             // a block or control held over a page in the side panel goes there
-            let over = at.filter(|_| sort(&d.from) > 1).and_then(|at| doors.into_iter().find(|x| x.1.contains(at)));
+            let over = at.filter(|_| (2..4).contains(&sort(&d.from))).and_then(|at| doors.into_iter().find(|x| x.1.contains(at)));
             let now = ctx.input(|i| i.time);
             if let Some((page, _)) = over.as_ref().filter(|x| x.0 != self.page) {
                 let r = rest.filter(|r| r.page == *page).unwrap_or(Rest { page: page.clone(), since: now });
@@ -678,7 +684,8 @@ impl App {
     fn own_list(&self, list: &str) -> Vec<String> { match list.strip_prefix("page/") { Some(page) => self.catalog.of_page(page), None => self.catalog.blocks.get(list.trim_start_matches("block/")).map_or(vec![], |b| b.own.clone()) } }
     /// Where a block or control could go: list, name, page.
     fn places(&mut self, id: &str, from: &str) -> Vec<(String, String, String)> {
-        if from.is_empty() { return vec![]; }
+        // sockets belong to the device: they only change order and name
+        if from.is_empty() || from == SOCKETS { return vec![]; }
         let pages: Vec<(String, String)> = self.side().0.into_iter().flat_map(|g| g.items).filter(|i| i.0 != "@access").map(|i| (i.0, i.1)).collect();
         if sort(from) == 2 {
             return pages.into_iter().map(|(page, name)| (format!("page/{page}"), name, page)).filter(|x| x.0 != from).collect();

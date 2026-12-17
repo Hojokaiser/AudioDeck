@@ -984,10 +984,11 @@ pub fn speaker_map(ui: &mut Ui, p: &Palette, width: f32, layout: u32, offer: u32
 }
 
 /// One socket: its colour, name and whether something is plugged in.
-pub fn socket(ui: &mut Ui, p: &Palette, j: &crate::jacks::Jack) {
+pub fn socket(ui: &mut Ui, p: &Palette, j: &crate::jacks::Jack) -> Rect {
     let state = match j.plugged { Some(true) => "Plugged in", Some(false) => "Empty", None => "No sensor" };
     let r = draw_socket(ui, p, j, state, j.plugged == Some(true), j.plugged == Some(true), Sense::hover());
     r.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}, {}: {state}", j.name, j.place)));
+    r.rect
 }
 /// A socket that can be picked, with a line of text under its name.
 pub fn socket_tile(ui: &mut Ui, p: &Palette, j: &crate::jacks::Jack, text: &str, picked: bool) -> Response {
