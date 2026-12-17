@@ -12,6 +12,30 @@ pub struct Jack {
     pub plugged: Option<bool>,
     pub out: bool,
     pub digital: bool,
+    /// What it looks like, see `KINDS`.
+    pub kind: String,
+    /// left, right or mono; empty for stereo.
+    pub channel: String,
+}
+
+/// The kinds of socket a device can have: id and name. A device may have any mix of them. Jacks come in sizes (`SIZES`).
+pub const KINDS: [(&str, &str); 22] = [
+    ("", "Jack"), ("mini-optical", "Jack and optical combo"), ("rca", "RCA (phono)"), ("post", "Binding post (screw)"), ("clip", "Spring clip"), ("speakon", "Speakon"),
+    ("xlr", "XLR"), ("xlr4", "XLR, 4 pins"), ("mini-xlr", "Mini XLR"), ("combo", "XLR and jack combo"), ("euro", "Screw terminal block"),
+    ("optical", "Optical (TOSLINK)"), ("coax", "Coaxial (digital RCA)"), ("bnc", "BNC"), ("hdmi", "HDMI"), ("dp", "DisplayPort"),
+    ("usb", "USB-C"), ("usb-a", "USB-A"), ("usb-b", "USB-B"), ("din", "DIN (MIDI)"), ("ethernet", "Network (Ethernet)"), ("aux", "Other"),
+];
+/// A jack's size: the kind it is stored as, and its name. 3.5 mm is the usual one.
+pub const SIZES: [(&str, &str); 4] = [("2.5", "2.5 mm"), ("", "3.5 mm"), ("4.4", "4.4 mm"), ("6.35", "6.35 mm")];
+/// Whether a kind is a jack of some size.
+pub fn is_jack(kind: &str) -> bool { SIZES.iter().any(|s| s.0 == kind) }
+/// Kinds that carry digital sound or data.
+pub fn is_digital(kind: &str) -> bool { matches!(kind, "optical" | "mini-optical" | "coax" | "bnc" | "hdmi" | "dp" | "usb" | "usb-a" | "usb-b" | "din" | "ethernet") }
+/// What a socket can carry alone.
+pub const CHANNELS: [(&str, &str); 4] = [("", "Stereo"), ("left", "Left"), ("right", "Right"), ("mono", "Mono")];
+impl Jack {
+    /// The kind it is drawn as: an old profile only said digital or not.
+    pub fn shape(&self) -> &str { if self.kind.is_empty() && self.digital { "optical" } else { &self.kind } }
 }
 
 /// A sound chip's pin as the motherboard maker described it.
@@ -42,12 +66,12 @@ fn rgb(name: &str) -> Option<[u8; 3]> { COLORS.iter().find(|c| c.0.eq_ignore_asc
 
 const PLACES: [(&str, &str); 3] = [("front", "Front panel"), ("back", "Back panel"), ("side", "Side")];
 impl SocketDef {
-    pub fn jack(&self) -> Jack { Jack { name: self.name.clone(), place: PLACES.iter().find(|p| p.0 == self.place).map_or(String::new(), |p| p.1.into()), color: rgb(&self.color), plugged: None, out: self.out, digital: self.digital } }
+    pub fn jack(&self) -> Jack { Jack { name: self.name.clone(), place: PLACES.iter().find(|p| p.0 == self.place).map_or(String::new(), |p| p.1.into()), color: rgb(&self.color), plugged: None, out: self.out, digital: self.digital, kind: self.kind.clone(), channel: self.channel.clone() } }
 }
 impl Jack {
     /// As it is written in a profile.
     pub fn define(&self) -> SocketDef {
-        SocketDef { name: self.name.clone(), place: PLACES.iter().find(|p| p.1 == self.place).map_or(String::new(), |p| p.0.into()), color: self.color.and_then(|c| COLORS.iter().find(|x| x.1 == c)).map_or(String::new(), |c| c.0.into()), out: self.out, digital: self.digital }
+        SocketDef { name: self.name.clone(), place: PLACES.iter().find(|p| p.1 == self.place).map_or(String::new(), |p| p.0.into()), color: self.color.and_then(|c| COLORS.iter().find(|x| x.1 == c)).map_or(String::new(), |c| c.0.into()), out: self.out, digital: self.digital, kind: self.kind.clone(), channel: self.channel.clone() }
     }
 }
 
@@ -87,7 +111,7 @@ pub fn describe(control: &str, index: u32, on: bool, codec: &str, monitors: &[St
     Jack {
         name: if index > 0 { format!("{name} {}", index + 1) } else { name.into() }, plugged, out, digital: kind == "SPDIF Out",
         place: if place.contains("Front") || side == "Front" { "Front panel".into() } else if place.contains("Rear") || side == "Rear" { "Back panel".into() } else { String::new() },
-        color: pin.and_then(|p| rgb(&p.color)),
+        color: pin.and_then(|p| rgb(&p.color)), ..Default::default()
     }
 }
 
@@ -152,7 +176,7 @@ Node 0x1b [Pin Complex]
     }
     #[test]
     fn a_profile_decides_on_sockets() {
-        let found = vec![Jack { name: "Headphones".into(), place: "Front panel".into(), color: rgb("green"), plugged: Some(true), out: true, digital: false }];
+        let found = vec![Jack { name: "Headphones".into(), place: "Front panel".into(), color: rgb("green"), plugged: Some(true), out: true, ..Default::default() }];
         let guess = vec![Jack { plugged: None, ..found[0].clone() }];
         assert!(shown(None, guess.clone(), true).is_empty() && shown(Some(&[]), found.clone(), false).is_empty());
         assert_eq!((shown(None, guess.clone(), false), shown(None, found.clone(), true)), (guess, found.clone()));

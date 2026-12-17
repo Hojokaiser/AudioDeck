@@ -28,7 +28,7 @@ pub struct Casts { running: HashMap<String, (Target, Arc<AtomicBool>)>, pub erro
 impl Casts {
     /// Start what is new, stop what is gone. Cheap to call often.
     pub fn follow(&mut self, targets: &[Target]) {
-        let want: Vec<&Target> = targets.iter().filter(|t| t.used == crate::net::Use::Output && matches!(t.kind(), Kind::Chromecast | Kind::Dlna)).collect();
+        let want: Vec<&Target> = targets.iter().filter(|t| t.used == crate::net::Use::Output && matches!(t.kind(), Kind::Chromecast | Kind::Dlna | Kind::AirPlay)).collect();
         self.running.retain(|k, (t, stop)| {
             let keep = want.iter().any(|w| w.key() == *k && *w == t);
             if !keep { stop.store(true, Relaxed); }
@@ -134,17 +134,39 @@ fn wav_header() -> Vec<u8> {
 }
 
 // ---- telling the device to play
-enum Session { Cast(Cast), Dlna(String) }
+enum Session { Cast(Cast), Dlna(String), AirPlay(std::process::Child) }
 impl Session {
     fn start(t: &Target, url: &str) -> Result<Session, String> {
         match t.kind() {
             Kind::Chromecast => Cast::start(&t.ip, t.port, url, &t.name).map(Session::Cast),
+            Kind::AirPlay => airplay(t).map(Session::AirPlay),
             _ => { let c = t.info.get("control").ok_or("it didn't say how to control it")?.clone(); dlna(&c, url, &t.name)?; Ok(Session::Dlna(c)) }
         }
     }
-    fn alive(&mut self) -> bool { match self { Session::Cast(c) => c.alive(), Session::Dlna(_) => true } }
-    fn end(self) { match self { Session::Cast(c) => c.end(), Session::Dlna(c) => { let _ = soap(&c, "Stop", ""); } } }
+    fn alive(&mut self) -> bool { match self { Session::Cast(c) => c.alive(), Session::Dlna(_) => true, Session::AirPlay(p) => p.try_wait().is_ok_and(|x| x.is_none()) } }
+    fn end(self) { match self { Session::Cast(c) => c.end(), Session::Dlna(c) => { let _ = soap(&c, "Stop", ""); } Session::AirPlay(mut p) => { let _ = p.kill(); let _ = p.wait(); } } }
 }
+
+/// AirPlay: PipeWire's own sender in a small PipeWire of its own, only while there is sound, so the speaker isn't woken otherwise.
+#[cfg(target_os = "linux")]
+fn airplay(t: &Target) -> Result<std::process::Child, String> {
+    use std::process::{Command, Stdio};
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("audiodeck");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let conf = dir.join(format!("{}.conf", t.node()));
+    let text = format!("context.properties = {{ log.level = 0 }}\ncontext.spa-libs = {{ audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }}\n\
+context.modules = [\n  {{ name = libpipewire-module-rt args = {{ nice.level = -11 }} flags = [ ifexists nofail ] }}\n  {{ name = libpipewire-module-protocol-native }}\n  {{ name = libpipewire-module-client-node }}\n  {{ name = libpipewire-module-adapter }}\n{}]\n", crate::net::airplay_modules(t));
+    std::fs::write(&conf, text).map_err(|e| e.to_string())?;
+    // in the Flatpak: the PipeWire shipped with the app, which has the AirPlay part
+    let own = std::path::Path::new("/app/pipewire/bin/pipewire");
+    let mut c = Command::new(if own.exists() { own.as_os_str() } else { std::ffi::OsStr::new("pipewire") });
+    if own.exists() { c.env("LD_LIBRARY_PATH", "/app/pipewire/lib"); }
+    c.arg("-c").arg(&conf).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+    c.spawn().map_err(|e| format!("the AirPlay sender didn't start: {e}"))
+}
+#[cfg(not(target_os = "linux"))]
+fn airplay(_: &Target) -> Result<std::process::Child, String> { Err("AirPlay isn't available on this system yet".into()) }
 
 // DLNA: UPnP AVTransport, two SOAP calls
 fn soap(control: &str, action: &str, args: &str) -> Result<(), String> {

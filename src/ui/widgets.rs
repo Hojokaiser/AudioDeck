@@ -1064,14 +1064,95 @@ fn draw_socket(ui: &mut Ui, p: &Palette, j: &crate::jacks::Jack, state: &str, on
     let c = pos2(rect.center().x, rect.top() + 34.0);
     let col = j.color.map_or(Color32::from_rgb(0x8A, 0x8F, 0x9A), |c| Color32::from_rgb(c[0], c[1], c[2]));
     let hole = Color32::from_rgb(0x10, 0x10, 0x13);
-    if j.digital {
-        let b = Rect::from_center_size(c, vec2(38.0, 26.0));
-        q.rect(b, 5.0, hole, Stroke::new(3.0, col), StrokeKind::Middle);
-        q.rect_filled(b.shrink(8.0), 2.0, if plugged { p.a } else { Color32::from_rgb(0x40, 0x43, 0x4C) });
-    } else {
-        q.circle(c, 17.0, hole, Stroke::new(6.0, col));
-        q.circle_stroke(c, 20.5, Stroke::new(1.0, p.text3)); // keeps a black or white ring visible on any skin
-        if plugged { q.circle(c, 9.0, Color32::from_rgb(0xD8, 0xDB, 0xE2), Stroke::new(2.0, p.a)); }
+    let (metal, edge, lit) = (Color32::from_rgb(0xC9, 0xB0, 0x6A), Stroke::new(1.0, p.text3), if plugged { p.a } else { Color32::from_rgb(0x40, 0x43, 0x4C) });
+    // each kind as it looks on the device
+    let shape = j.shape();
+    let ring = |r: f32| { if plugged { q.circle_stroke(c, r, Stroke::new(2.0, p.a)); } };
+    let pins = |n: usize, r: f32, start: f32, size: f32| for k in 0..n { q.circle_filled(c + Vec2::angled((start + 360.0 / n as f32 * k as f32).to_radians()) * r, size, hole); };
+    match shape {
+        "optical" | "hdmi" | "dp" | "usb" | "usb-a" | "usb-b" | "ethernet" => {
+            let (size, round) = match shape { "hdmi" | "dp" => (vec2(42.0, 18.0), 3.0), "usb" => (vec2(36.0, 14.0), 7.0), "usb-a" => (vec2(40.0, 16.0), 2.0), "usb-b" => (vec2(26.0, 26.0), 3.0), "ethernet" => (vec2(34.0, 30.0), 2.0), _ => (vec2(38.0, 26.0), 5.0) };
+            let b = Rect::from_center_size(c, size);
+            q.rect(b, round, hole, Stroke::new(3.0, col), StrokeKind::Middle);
+            match shape {
+                "hdmi" => { q.line_segment([b.left_bottom(), b.left_bottom() + vec2(5.0, 5.0)], Stroke::new(3.0, col)); q.line_segment([b.right_bottom(), b.right_bottom() + vec2(-5.0, 5.0)], Stroke::new(3.0, col)); }
+                "dp" => { q.line_segment([b.right_bottom() + vec2(-9.0, 0.0), b.right_bottom() + vec2(0.0, -8.0)], Stroke::new(3.0, col)); }
+                "usb-b" => { q.line_segment([b.left_top() + vec2(0.0, 7.0), b.left_top() + vec2(7.0, 0.0)], Stroke::new(3.0, col)); q.line_segment([b.right_top() + vec2(0.0, 7.0), b.right_top() + vec2(-7.0, 0.0)], Stroke::new(3.0, col)); }
+                "ethernet" => { q.rect_filled(Rect::from_center_size(b.center_bottom() + vec2(0.0, 3.0), vec2(12.0, 6.0)), 1.0, hole); for k in 0..8 { q.line_segment([b.left_top() + vec2(5.0 + k as f32 * 3.5, 4.0), b.left_top() + vec2(5.0 + k as f32 * 3.5, 10.0)], Stroke::new(1.5, metal)); } }
+                _ => {}
+            }
+            if shape == "usb-a" { q.rect_filled(Rect::from_min_size(b.min + vec2(5.0, 4.0), vec2(size.x - 10.0, 5.0)), 1.0, lit); }
+            else if shape != "ethernet" { q.rect_filled(b.shrink2(vec2(9.0, size.y * 0.32)), 2.0, lit); }
+        }
+        "rca" | "coax" | "bnc" => {
+            // a sleeve, the coloured ring and the hole for the pin; BNC has its locking pins
+            q.circle(c, 19.0, if shape == "bnc" { Color32::from_rgb(0xB8, 0xBC, 0xC4) } else { metal }, edge);
+            if shape == "bnc" { for a in [0.0_f32, 180.0] { q.circle_filled(c + Vec2::angled(a.to_radians()) * 20.0, 3.0, Color32::from_rgb(0xB8, 0xBC, 0xC4)); } q.circle(c, 12.0, hole, Stroke::NONE); q.circle_filled(c, 3.0, metal); }
+            else { q.circle(c, 13.0, col, Stroke::new(1.0, Color32::from_black_alpha(90))); q.circle(c, 5.0, hole, Stroke::NONE); }
+            ring(22.0);
+        }
+        "post" => {
+            // a binding post: a coloured knob that screws down on the wire, with a hole for a banana plug
+            q.circle(c, 18.0, col, edge);
+            q.circle_stroke(c, 13.0, Stroke::new(1.5, Color32::from_white_alpha(60)));
+            q.circle(c, 4.5, metal, Stroke::new(1.0, hole));
+            ring(21.0);
+        }
+        "clip" => {
+            // a spring clip: press the lever, push the wire into the hole
+            let b = Rect::from_center_size(c, vec2(30.0, 38.0));
+            q.rect(b, 4.0, Color32::from_rgb(0x2A, 0x2C, 0x33), edge, StrokeKind::Inside);
+            q.rect(Rect::from_min_size(b.min + vec2(5.0, 4.0), vec2(20.0, 14.0)), 3.0, col, Stroke::NONE, StrokeKind::Inside);
+            q.circle(b.center() + vec2(0.0, 9.0), 4.5, hole, Stroke::new(1.0, metal));
+            if plugged { q.rect_stroke(b.expand(3.0), 6.0, Stroke::new(2.0, p.a), StrokeKind::Outside); }
+        }
+        "speakon" => {
+            q.circle(c, 21.0, Color32::from_rgb(0x2A, 0x2C, 0x33), Stroke::new(3.0, col));
+            q.circle(c, 13.0, hole, Stroke::new(1.0, metal));
+            for a in [45.0_f32, 135.0, 225.0, 315.0] { q.rect_filled(Rect::from_center_size(c + Vec2::angled(a.to_radians()) * 13.0, Vec2::splat(4.0)), 1.0, Color32::from_rgb(0x2A, 0x2C, 0x33)); }
+            q.rect_filled(Rect::from_center_size(c + vec2(0.0, -17.0), vec2(6.0, 5.0)), 1.0, metal);
+            ring(24.0);
+        }
+        "xlr" | "xlr4" | "combo" | "mini-xlr" => {
+            let r = if shape == "mini-xlr" { 15.0 } else { 21.0 };
+            q.circle(c, r, Color32::from_rgb(0x2A, 0x2C, 0x33), Stroke::new(3.0, col));
+            q.rect_filled(Rect::from_center_size(c + vec2(0.0, 2.0 - r), vec2(8.0, 5.0)), 1.0, metal);
+            match shape {
+                "combo" => { q.circle(c, 8.0, hole, Stroke::new(2.0, metal)); pins(3, 14.0, 90.0, 2.6); }
+                "xlr4" => pins(4, 9.0, 45.0, 3.0),
+                "mini-xlr" => pins(3, 6.0, 90.0, 2.2),
+                _ => pins(3, 9.0, 90.0, 3.0),
+            }
+            ring(r + 3.0);
+        }
+        "euro" => {
+            // a terminal block: a screw on top of each wire hole
+            let b = Rect::from_center_size(c, vec2(44.0, 26.0));
+            q.rect(b, 3.0, col, edge, StrokeKind::Inside);
+            for k in 0..3 { let x = b.left() + 8.0 + k as f32 * 14.0; q.circle(pos2(x, b.top() + 8.0), 4.5, metal, Stroke::new(1.0, hole)); q.line_segment([pos2(x - 3.0, b.top() + 8.0), pos2(x + 3.0, b.top() + 8.0)], Stroke::new(1.2, hole)); q.rect_filled(Rect::from_center_size(pos2(x, b.bottom() - 6.0), vec2(8.0, 6.0)), 1.0, hole); }
+            if plugged { q.rect_stroke(b.expand(3.0), 5.0, Stroke::new(2.0, p.a), StrokeKind::Outside); }
+        }
+        "din" => {
+            q.circle(c, 19.0, Color32::from_rgb(0x2A, 0x2C, 0x33), Stroke::new(3.0, col));
+            for k in 0..5 { q.circle_filled(c + Vec2::angled((180.0 + 45.0 * k as f32).to_radians()) * 11.0, 2.5, metal); }
+            q.rect_filled(Rect::from_center_size(c + vec2(0.0, 16.0), vec2(6.0, 5.0)), 1.0, hole);
+            ring(22.0);
+        }
+        "aux" => { q.circle(c, 17.0, Color32::from_rgb(0x2A, 0x2C, 0x33), Stroke::new(3.0, col)); q.text(c, Align2::CENTER_CENTER, "?", semi(16.0), metal); ring(20.0); }
+        x => {
+            // a jack: 2.5, 3.5, 4.4 or 6.35 mm, or the 3.5 mm one that also takes an optical plug
+            let r = match x { "2.5" => 13.0, "4.4" => 19.0, "6.35" => 21.0, _ => 17.0 };
+            q.circle(c, r, hole, Stroke::new(6.0, col));
+            q.circle_stroke(c, r + 3.5, edge); // keeps a black or white ring visible on any skin
+            if x == "mini-optical" { q.rect_filled(Rect::from_center_size(c, Vec2::splat(9.0)), 1.5, Color32::from_rgb(0xD0, 0x40, 0x40)); }
+            if plugged { q.circle(c, r * 0.5, Color32::from_rgb(0xD8, 0xDB, 0xE2), Stroke::new(2.0, p.a)); }
+        }
+    }
+    // what it carries alone, as on the device: L, R or M
+    if let Some(t) = match j.channel.as_str() { "left" => Some("L"), "right" => Some("R"), "mono" => Some("M"), _ => None } {
+        let b = Rect::from_center_size(c + vec2(30.0, -12.0), vec2(18.0, 16.0));
+        q.rect(b, 4.0, p.card, edge, StrokeKind::Inside);
+        q.text(b.center(), Align2::CENTER_CENTER, t, semi(10.5), p.text);
     }
     let line = |y: f32, t: &str, f: FontId, col: Color32| {
         let g = q.layout(t.into(), f, col, rect.width() - 12.0);

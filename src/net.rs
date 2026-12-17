@@ -322,6 +322,19 @@ impl Target {
 fn vban_name(s: &str) -> String { s.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(16).collect() }
 fn quote(s: &str) -> String { s.replace(['"', '\\'], "") }
 
+/// PipeWire's AirPlay sender for one speaker, fed from the output AudioDeck made for it. Started only while it plays.
+pub fn airplay_modules(t: &Target) -> String {
+    // what the speaker said it takes; PipeWire speaks these encryptions
+    let get = |k: &str| t.info.get(k).cloned().unwrap_or_default();
+    let has = |k: &str, v: &str| get(k).split(',').any(|x| x.trim() == v);
+    let transport = if get("tp").to_uppercase().contains("UDP") { "udp" } else { "tcp" };
+    let enc = if has("et", "1") { "RSA" } else if has("et", "4") { "auth_setup" } else { "none" };
+    let codec = if get("cn").is_empty() || has("cn", "0") { "PCM" } else if has("cn", "1") { "ALAC" } else { "AAC" };
+    let (node, name) = (t.node(), quote(&t.name));
+    format!("  {{ name = libpipewire-module-raop-sink\n    args = {{ raop.ip = \"{}\" raop.port = {} raop.name = \"{name}\" raop.hostname = \"{name}\" raop.transport = {transport} raop.encryption.type = {enc} raop.audio.codec = {codec}\n      stream.props = {{ node.name = \"audiodeck-airplay-{node}\" node.description = \"AudioDeck: {name}\" media.class = Audio/Sink node.virtual = true }} }} }}\n\
+  {{ name = libpipewire-module-loopback\n    args = {{ audio.position = [ FL FR ]\n      capture.props = {{ target.object = \"audiodeck-cast-{node}\" node.dont-reconnect = true }}\n      playback.props = {{ target.object = \"audiodeck-airplay-{node}\" node.dont-reconnect = true }} }} }}\n", t.ip, t.port)
+}
+
 /// An input that is always there, fed by a VBAN receiver on `port`.
 fn vban_input(s: &mut String, node: &str, name: &str, port: u16) {
     let inner = format!("audiodeck-in-{port}");
@@ -336,20 +349,11 @@ pub fn pipewire_modules(targets: &[Target], receive: bool) -> String {
         let kind = t.kind();
         let props = format!("node.name = \"{}\" node.description = \"{} ({})\" media.class = Audio/Sink audiodeck.network = \"{}\" device.icon-name = \"network-wireless\"", t.node(), quote(&t.name), kind.name(), t.kind);
         match kind {
-            Kind::AirPlay => {
-                // what the speaker said it takes; PipeWire speaks these encryptions
-                let get = |k: &str| t.info.get(k).cloned().unwrap_or_default();
-                let has = |k: &str, v: &str| get(k).split(',').any(|x| x.trim() == v);
-                let transport = if get("tp").to_uppercase().contains("UDP") { "udp" } else { "tcp" };
-                let enc = if has("et", "1") { "RSA" } else if has("et", "4") { "auth_setup" } else { "none" };
-                let codec = if get("cn").is_empty() || has("cn", "0") { "PCM" } else if has("cn", "1") { "ALAC" } else { "AAC" };
-                s.push_str(&format!("  {{ name = libpipewire-module-raop-sink\n    args = {{ raop.ip = \"{}\" raop.port = {} raop.name = \"{}\" raop.hostname = \"{}\" raop.transport = {transport} raop.encryption.type = {enc} raop.audio.codec = {codec}\n      stream.props = {{ {props} }} }}\n    flags = [ nofail ] }}\n",
-                    t.ip, t.port, quote(&t.name), quote(&t.name)));
-            }
             Kind::AudioDeck | Kind::Vban => s.push_str(&format!("  {{ name = libpipewire-module-vban-send\n    args = {{ destination.ip = \"{}\" destination.port = {} sess.name = \"{}\" audio.format = S16LE audio.rate = 48000 audio.channels = 2 audio.position = [ FL FR ]\n      stream.props = {{ {props} }} }}\n    flags = [ nofail ] }}\n",
                 t.ip, if kind == Kind::AudioDeck { AUDIODECK_PORT } else { t.port }, vban_name(&computer_name()))),
-            // a plain output; AudioDeck takes the sound from it and sends it on
-            Kind::Chromecast | Kind::Dlna => s.push_str(&format!("  {{ name = libpipewire-module-loopback\n    args = {{ node.description = \"{} ({})\" audio.position = [ FL FR ]\n      capture.props = {{ {props} }}\n      playback.props = {{ node.name = \"audiodeck-cast-{}\" media.class = Audio/Source node.description = \"AudioDeck: {}\" }} }}\n    flags = [ nofail ] }}\n",
+            // a plain output; AudioDeck takes the sound from it and sends it on. The speaker itself is only woken while
+            // something plays there (AirPlay: a sender is started then), so it doesn't chime whenever the computer starts.
+            Kind::Chromecast | Kind::Dlna | Kind::AirPlay => s.push_str(&format!("  {{ name = libpipewire-module-loopback\n    args = {{ node.description = \"{} ({})\" audio.position = [ FL FR ]\n      capture.props = {{ {props} }}\n      playback.props = {{ node.name = \"audiodeck-cast-{}\" media.class = Audio/Source node.description = \"AudioDeck: {}\" }} }}\n    flags = [ nofail ] }}\n",
                 quote(&t.name), kind.name(), t.node(), quote(&t.name))),
         }
     }

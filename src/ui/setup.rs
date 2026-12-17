@@ -19,10 +19,21 @@ const WHAT: [(Kind, &str, &str); 5] = [
     (Kind::Usb, "ExpansionCardVariant", "Sound card or amplifier"), (Kind::Headset, "Headset", "Headset"), (Kind::Headphones, "Headphones", "Headphones"),
     (Kind::Earphones, "EarbudsOutline", "Earphones"), (Kind::Microphone, "Webcam", "Microphone or camera"),
 ];
-/// name, colour, output, digital
-pub const COMMON: [(&str, &str, bool, bool); 9] = [
-    ("Headphones", "", true, false), ("Microphone", "pink", false, false), ("Headset", "", true, false), ("Speakers", "green", true, false), ("Line in", "blue", false, false), ("Subwoofer", "orange", true, false),
-    ("Optical out", "", true, true), ("Optical in", "", false, true), ("HDMI", "", true, true),
+/// name, colour, output, kind (`jacks::KINDS`), channel. Ready to add in Edit mode; each can be changed after.
+pub const COMMON: [(&str, &str, bool, &str, &str); 34] = [
+    // jacks
+    ("Headphones", "", true, "", ""), ("Headphones 6.35 mm", "", true, "6.35", ""), ("Balanced headphones 4.4 mm", "", true, "4.4", ""), ("Balanced headphones 2.5 mm", "", true, "2.5", ""),
+    ("Microphone", "pink", false, "", ""), ("Headset", "", true, "", ""), ("Instrument in", "", false, "6.35", "mono"),
+    ("Speakers", "green", true, "", ""), ("Rear speakers", "black", true, "", ""), ("Centre and subwoofer", "orange", true, "", ""), ("Side speakers", "grey", true, "", ""), ("Line in", "blue", false, "", ""),
+    // RCA
+    ("Line out left", "white", true, "rca", "left"), ("Line out right", "red", true, "rca", "right"), ("Line in left", "white", false, "rca", "left"), ("Line in right", "red", false, "rca", "right"), ("Subwoofer out", "purple", true, "rca", "mono"),
+    // speaker wire
+    ("Speaker post", "red", true, "post", ""), ("Speaker clip", "red", true, "clip", ""), ("Speakon out", "", true, "speakon", ""), ("Screw terminals", "green", true, "euro", ""),
+    // studio
+    ("XLR in", "", false, "xlr", "mono"), ("XLR out", "", true, "xlr", "mono"), ("Combo in", "", false, "combo", "mono"), ("Headphones XLR 4 pins", "", true, "xlr4", ""), ("Mini XLR in", "", false, "mini-xlr", "mono"),
+    // digital
+    ("Optical out", "", true, "optical", ""), ("Optical in", "", false, "optical", ""), ("Optical and 3.5 mm out", "", true, "mini-optical", ""), ("Coaxial out", "orange", true, "coax", ""), ("Word clock (BNC)", "", false, "bnc", ""),
+    ("HDMI", "", true, "hdmi", ""), ("USB-C", "", true, "usb", ""), ("MIDI in", "", false, "din", ""),
 ];
 pub const PLACES: [(&str, &str); 4] = [("", "Not set"), ("front", "Front"), ("back", "Back"), ("side", "Side")];
 

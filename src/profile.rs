@@ -52,6 +52,10 @@ pub struct SocketDef {
     /// Sound comes out of it.
     #[serde(skip_serializing_if = "no")] pub out: bool,
     #[serde(skip_serializing_if = "no")] pub digital: bool,
+    /// What it looks like (`jacks::KINDS`): rca, post, xlr, 6.35… Empty: a 3.5 mm jack, or optical when digital.
+    #[serde(skip_serializing_if = "String::is_empty")] pub kind: String,
+    /// What it carries alone: left, right or mono. Empty: stereo or several channels.
+    #[serde(skip_serializing_if = "String::is_empty")] pub channel: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

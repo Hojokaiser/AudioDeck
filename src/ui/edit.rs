@@ -694,7 +694,16 @@ impl App {
                 let seg = |ui: &mut Ui, label: &str, items: &[(&str, bool)]| { ui.add_space(10.0); w::label(ui, label, semi(14.0), p.text); w::segmented(ui, &p, wide, &items.iter().map(|x| Seg { label: x.0, icon: None, on: x.1 }).collect::<Vec<_>>()) };
                 if let Some(i) = seg(ui, "Sound goes", &[("Out", s.out), ("In", !s.out)]) { s.out = i == 0; }
                 if let Some(i) = seg(ui, "Where it is", &crate::ui::setup::PLACES.map(|x| (x.1, x.0 == s.place))) { s.place = crate::ui::setup::PLACES[i].0.into(); }
-                if let Some(i) = seg(ui, "Shape", &[("Round", !s.digital), ("Square", s.digital)]) { s.digital = i == 1; }
+                if let Some(i) = seg(ui, "Carries", &crate::jacks::CHANNELS.map(|x| (x.1, x.0 == s.channel))) { s.channel = crate::jacks::CHANNELS[i].0.into(); }
+                ui.add_space(10.0);
+                w::label(ui, "Type", semi(14.0), p.text);
+                let shape = if s.kind.is_empty() && s.digital { "optical".to_string() } else { s.kind.clone() };
+                let jack = crate::jacks::is_jack(&shape);
+                let names: Vec<_> = crate::jacks::KINDS.iter().map(|k| (k.1.to_string(), true)).collect();
+                let now = if jack { "Jack" } else { crate::jacks::KINDS.iter().find(|k| k.0 == shape).map_or("Other", |k| k.1) };
+                if let Some(i) = w::dropdown(ui, "socket kind", wide - 10.0, now, &names) { s.kind = crate::jacks::KINDS[i].0.into(); s.digital = crate::jacks::is_digital(&s.kind); }
+                // a jack: its size
+                if crate::jacks::is_jack(&s.kind) && !s.digital && let Some(i) = seg(ui, "Size", &crate::jacks::SIZES.map(|x| (x.1, x.0 == s.kind))) { s.kind = crate::jacks::SIZES[i].0.into(); }
                 ui.add_space(10.0);
                 w::label(ui, "Colour", semi(14.0), p.text);
                 ui.horizontal_wrapped(|ui| {
@@ -807,8 +816,9 @@ impl App {
         for (id, name, page) in controls { v.push(El { name: self.called(&id, &name), id, from: NEW_CONTROL, group: format!("Controls · {page}"), icon: "Tune" }); }
         // new sockets and headings: always there, as many as you like
         v.push(El { id: "heading:new".into(), name: "Heading".into(), from: NEW_SOCKET, group: "Sockets".into(), icon: "FormatTitle" });
-        for (i, (name, _, out, digital)) in crate::ui::setup::COMMON.iter().enumerate() {
-            v.push(El { id: format!("new:{i}"), name: (*name).into(), from: NEW_SOCKET, group: "Sockets".into(), icon: if *digital { "Square" } else if *out { "AudioInputStereoMinijack" } else { "Microphone" } });
+        for (i, (name, _, out, kind, _)) in crate::ui::setup::COMMON.iter().enumerate() {
+            let icon = match *kind { k if crate::jacks::is_digital(k) => "Square", "xlr" | "xlr4" | "mini-xlr" | "combo" => "Microphone", "post" | "clip" | "speakon" | "euro" => "SpeakerWireless", _ if *out => "AudioInputStereoMinijack", _ => "Microphone" };
+            v.push(El { id: format!("new:{i}"), name: (*name).into(), from: NEW_SOCKET, group: "Sockets".into(), icon });
         }
         v
     }
@@ -887,13 +897,14 @@ impl App {
             self.change(&new, "New heading", "New heading", list);
             return;
         }
-        let Some((name, color, out, digital)) = what.strip_prefix("new:").and_then(|i| i.parse::<usize>().ok()).and_then(|i| crate::ui::setup::COMMON.get(i)).copied() else { return };
+        let Some((name, color, out, kind, channel)) = what.strip_prefix("new:").and_then(|i| i.parse::<usize>().ok()).and_then(|i| crate::ui::setup::COMMON.get(i)).copied() else { return };
         let Some(d) = self.dev.clone() else { return };
         let mut all = self.socket_defs(&d);
         let name = (1..).map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") }).find(|x| !all.iter().any(|s| s.name == *x)).unwrap();
         // the list says which way the sound goes, whatever the kind usually does
         let out = if list == SOCKETS_IN { false } else if list == SOCKETS { true } else { out };
-        all.push(crate::profile::SocketDef { name: name.clone(), color: color.into(), out, digital, ..Default::default() });
+        let digital = crate::jacks::is_digital(kind);
+        all.push(crate::profile::SocketDef { name: name.clone(), color: color.into(), out, digital, kind: kind.into(), channel: channel.into(), ..Default::default() });
         self.arrange(|l| l.put(list, &own, &format!("socket:{name}"), at));
         self.set_sockets(all);
         self.toast(format!("{name} added to the device. The pencil on it changes it."), false);
