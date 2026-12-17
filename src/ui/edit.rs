@@ -357,7 +357,8 @@ impl App {
             "@sound/mode" => self.card_of(&d).is_some_and(|c| !self.screens_of(&d).is_empty() || c.modes.len() > 1),
             "@sound/windows" => cfg!(windows),
             // choosing where sound goes belongs to "Default device" only
-            "@sound/default" => self.set.follow, "@record/talk" => self.set.follow,
+            // Listen on and Talk into sit at the top of Output and Input; alone only when those aren't on a page
+            "@sound/default" => self.set.follow && !self.on_a_page("@sound/out"), "@record/talk" => self.set.follow && !self.on_a_page("@sound/in"),
             // while editing an empty one shows, so sockets can be added to it
             "@speakers/sockets" => self.jacks_of(&d).iter().any(|j| j.out) || (self.edit.on && has(Dir::Out)), "@record/sockets" => self.jacks_of(&d).iter().any(|j| !j.out) || (self.edit.on && (has(Dir::In) || self.can_record(&d))),
             "@speakers/hear" => !b.own.is_empty() || !self.hear_controls(&d).is_empty(),
@@ -757,6 +758,10 @@ impl App {
         } else if cancel || r.should_close() { self.layout.set_style(&n.id, n.before); } else { self.edit.naming = Some(n); }
     }
 
+    /// Whether a block is on one of this device's pages.
+    fn on_a_page(&self, block: &str) -> bool {
+        self.side().0.into_iter().flat_map(|g| g.items).any(|(page, _, _)| self.layout.view(&format!("page/{page}"), &self.catalog.of_page(&page)).iter().any(|b| b == block))
+    }
     /// Blocks on the pages of the side panel, and the controls in them. What isn't here is free to be added anywhere.
     fn in_use(&self) -> HashSet<String> {
         let mut used = HashSet::new();

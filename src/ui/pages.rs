@@ -67,10 +67,17 @@ impl App {
         let p = self.pal.clone();
         let (id, icon, name, about) = if dir == Dir::Out { ("@sound/default", "Speaker", "Listen on", "Sound plays here unless an app picks something else.") } else { ("@record/talk", "Microphone", "Talk into", "Apps record from here unless they pick something else.") };
         self.head(ui, id, name, None);
+        let _ = (icon, about);
+        w::card(ui, &p, |ui| self.choice_row(ui, dir));
+    }
+    /// "Listen on" or "Talk into": which output or input the whole computer uses, from every device.
+    fn choice_row(&mut self, ui: &mut Ui, dir: Dir) {
+        let p = self.pal.clone();
+        let (icon, name, about) = if dir == Dir::Out { ("Speaker", "Listen on", "Sound plays here unless an app picks something else.") } else { ("Microphone", "Talk into", "Apps record from here unless they pick something else.") };
         let list: Vec<_> = self.st.endpoints.iter().filter(|e| e.dir == dir).cloned().collect();
         let names: Vec<_> = list.iter().map(|e| (self.device_of(e).filter(|d| !e.name.starts_with(&d.title)).map_or(e.name.clone(), |d| format!("{}  ·  {}", d.title, e.name)), true)).collect();
         let cur = list.iter().position(|e| e.default).map_or(if list.is_empty() { "Nothing found".to_string() } else { "Choose…".to_string() }, |i| names[i].0.clone());
-        let pick = w::card(ui, &p, |ui| w::row(ui, &p, Some(icon), name, Some(about), 380.0, |ui| w::dropdown(ui, name, 380.0, &cur, &names)));
+        let pick = w::row(ui, &p, Some(icon), name, Some(about), 380.0, |ui| w::dropdown(ui, name, 380.0, &cur, &names));
         if let Some(i) = pick { self.system.run(Action::Default { endpoint: list[i].id.clone(), dir }); }
     }
     pub fn ends(&mut self, ui: &mut Ui, dir: Dir) {
@@ -80,6 +87,8 @@ impl App {
         // "Default device": the output and input in use, even when the input is on another device
         let list: Vec<_> = if self.set.follow { self.default_end(dir).into_iter().collect() } else { self.endpoints_of(&d).into_iter().filter(|e| e.dir == dir).collect() };
         if self.set.follow && let Some(o) = list.first().and_then(|e| self.device_of(e)).filter(|o| o.key != d.key) { w::caption(ui, &p, &format!("On {}", o.title)); }
+        // "Default device": the choice of output or input is the top of its card, not a second card saying the same
+        if self.set.follow && list.is_empty() { w::card(ui, &p, |ui| self.choice_row(ui, dir)); return; }
         if dir == Dir::In && list.is_empty() { w::card(ui, &p, |ui| self.from_row(ui, &d, None)); return; }
         for e in list { ui.push_id(&e.id, |ui| w::card(ui, &p, |ui| self.endpoint(ui, &e))); ui.add_space(6.0); }
     }
@@ -446,8 +455,10 @@ impl App {
         let kind = self.dev.as_ref().map(|d| d.kind);
         let icon = if dir == Dir::In { "Microphone" } else if kind == Some(Kind::Hdmi) { "Television" } else if kind.is_some_and(Kind::worn) { "Headphones" } else { "Speaker" };
         let what = if dir == Dir::Out { "Sound plays here unless an app picks something else" } else { "Apps record from here unless they pick something else" };
-        let make = w::row(ui, &p, Some(icon), &e.name, e.default.then_some(what), if e.default { 120.0 } else { 150.0 }, |ui| if e.default { w::badge(ui, &p, "Default", p.good); false } else { w::button(ui, &p, "Make default", None, false).clicked() });
-        if make { self.system.run(Action::Default { endpoint: id.clone(), dir }); }
+        if self.set.follow { self.choice_row(ui, dir); } else {
+            let make = w::row(ui, &p, Some(icon), &e.name, e.default.then_some(what), if e.default { 120.0 } else { 150.0 }, |ui| if e.default { w::badge(ui, &p, "Default", p.good); false } else { w::button(ui, &p, "Make default", None, false).clicked() });
+            if make { self.system.run(Action::Default { endpoint: id.clone(), dir }); }
+        }
         ui.add_space(8.0);
         // each speaker's level is on the speaker page, next to its picture
         // the main volume of an output with speakers stands first in the speaker row, not twice
