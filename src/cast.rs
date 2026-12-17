@@ -55,29 +55,40 @@ fn run_from(t: &Target, source: &str, stop: &AtomicBool) -> Result<(), String> {
     { let l = listeners.clone(); std::thread::spawn(move || serve(server, l)); }
     let ip: IpAddr = t.ip.parse().map_err(|_| "no address".to_string())?;
     let url = format!("http://{}:{port}/audiodeck.wav", local_ip(ip).ok_or("not on the same network")?);
-    let mut block = vec![0u8; BLOCK];
-    let (mut last_sound, mut session): (Option<Instant>, Option<Session>) = (None, None);
-    // after a failed start, wait before trying again
-    let mut retry = Instant::now();
-    while !stop.load(Relaxed) {
-        if !rec.read(&mut block) { return Err("the sound stopped".into()); }
-        let loud = block.chunks_exact(2).any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 16);
-        if loud { last_sound = Some(Instant::now()); }
-        let wanted = last_sound.is_some_and(|t| t.elapsed() < QUIET);
-        match (&mut session, wanted) {
-            (None, true) if retry <= Instant::now() => {
-                session = Session::start(t, &url).map_err(|e| eprintln!("cast {}: {e}", t.name)).ok();
-                if session.is_none() { retry = Instant::now() + Duration::from_secs(15); }
+    let last_sound: Mutex<Option<Instant>> = Mutex::new(None);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // talking to the device can wait on it; the sound must never wait on that, or the stream runs dry
+        scope.spawn(|| {
+            let mut session: Option<Session> = None;
+            // after a failed start, wait before trying again
+            let mut retry = Instant::now();
+            while !stop.load(Relaxed) && !done.load(Relaxed) {
+                let wanted = last_sound.lock().unwrap().is_some_and(|t| t.elapsed() < QUIET);
+                match (&mut session, wanted) {
+                    (None, true) if retry <= Instant::now() => {
+                        session = Session::start(t, &url).map_err(|e| eprintln!("cast {}: {e}", t.name)).ok();
+                        if session.is_none() { retry = Instant::now() + Duration::from_secs(15); }
+                    }
+                    (Some(_), false) => { if let Some(s) = session.take() { s.end(); } }
+                    (Some(s), true) => if !s.alive() { session = None; *last_sound.lock().unwrap() = None; },
+                    _ => {}
+                }
+                std::thread::sleep(Duration::from_millis(250));
             }
-            (Some(_), false) => { if let Some(s) = session.take() { s.end(); } }
-            (Some(s), true) => if !s.alive() { session = None; last_sound = None; }
-            _ => {}
-        }
-        let data = Arc::new(block.clone());
-        listeners.lock().unwrap().retain(|tx| !matches!(tx.try_send(data.clone()), Err(mpsc::TrySendError::Disconnected(_))));
-    }
-    if let Some(s) = session { s.end(); }
-    Ok(())
+            if let Some(s) = session { s.end(); }
+        });
+        let mut block = vec![0u8; BLOCK];
+        let result = loop {
+            if stop.load(Relaxed) { break Ok(()); }
+            if !rec.read(&mut block) { break Err("the sound stopped".to_string()); }
+            if block.chunks_exact(2).any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 16) { *last_sound.lock().unwrap() = Some(Instant::now()); }
+            let data = Arc::new(block.clone());
+            listeners.lock().unwrap().retain(|tx| !matches!(tx.try_send(data.clone()), Err(mpsc::TrySendError::Disconnected(_))));
+        };
+        done.store(true, Relaxed);
+        result
+    })
 }
 
 /// The address of this computer that the device can reach.
@@ -292,7 +303,7 @@ mod tests {
 mod live {
     use super::*;
     /// Lists what Detect finds, and plays a quiet tone for 3 seconds on the Cast device named in CAST (part of its name):
-    /// `CAST=Kitchen cargo test cast::live -- --ignored --nocapture`
+    /// `CAST="Living room" cargo test cast::live -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn tone_on_a_cast_device() {

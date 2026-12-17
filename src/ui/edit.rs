@@ -123,8 +123,10 @@ pub struct Edit {
 /// 0 groups, 1 pages in the side panel, 2 blocks, 3 controls. Only things of one sort change places.
 /// Things only move within their own kind of list: sockets stay among sockets.
 fn sort(list: &str) -> u8 { if list == "side" { 0 } else if list.starts_with("side/") { 1 } else if list.starts_with("page/") { 2 } else if list == SOCKETS { 4 } else { 3 } }
-/// The list that holds the order of a device's sockets; each one is called "socket:" and its name.
+/// The list that holds the order of a device's sockets ("socket:" and its name) and the headings over them ("heading:").
 pub const SOCKETS: &str = "sockets";
+/// What a heading is called until the user names it: the hardware's place, or "New heading" for one the user added.
+pub fn heading_usual(h: &str) -> &str { if h.starts_with("my ") { "New heading" } else { h } }
 
 pub struct Group { pub id: String, pub name: String, pub items: Vec<(String, String, String)> }
 
@@ -438,7 +440,18 @@ impl App {
             self.edit.own.insert(key.clone(), own.clone());
             let spots = std::mem::take(&mut self.drawn);
             if spots.is_empty() { self.spot(&key, "", if theirs { drawn } else { drawn.with_min_y(drawn.bottom() - 12.0) }, false); }
-            for (c, r) in spots { let list = if c.starts_with("socket:") { SOCKETS.to_string() } else { key.clone() }; self.handle(ui, &list, &c, r.expand2(vec2(0.0, 2.0))); }
+            for (c, r) in spots { let list = if c.starts_with("socket:") || c.starts_with("heading:") { SOCKETS.to_string() } else { key.clone() }; self.handle(ui, &list, &c, r.expand2(vec2(0.0, 2.0))); }
+            if id == "@speakers/sockets" {
+                ui.add_space(8.0);
+                if w::button(ui, &p, "Add a heading", Some("Plus"), false).clicked() {
+                    let taken = |x: &String| self.layout.lists.get(SOCKETS).is_some_and(|l| l.order.contains(x) || l.off.contains(x));
+                    let new = (1..).map(|n| format!("heading:my {n}")).find(|x| !taken(x)).unwrap();
+                    let own = self.edit.own.get(SOCKETS).cloned().unwrap_or_default();
+                    self.arrange(|l| l.put(SOCKETS, &own, &new, &At::End));
+                    self.change(&new, "New heading", "New heading", SOCKETS);
+                }
+                w::caption(ui, &p, "Drag sockets under a heading. A heading holds the sockets after it.");
+            }
             let here = self.layout.view(&key, &own);
             let mut more: Vec<(String, String)> = self.catalog.controls.iter().filter(|c| !here.contains(c.0) && !self.edit.used.contains(c.0)).filter(|c| self.hub_has(&c.1.def)).map(|c| (c.0.clone(), format!("{}  ·  from {}", self.called(c.0, &c.1.name), c.1.page))).collect();
             more.sort_by_key(|c| !own.contains(&c.0));
@@ -457,10 +470,10 @@ impl App {
     /// Move, rename and remove one control inside a block.
     fn handle(&mut self, ui: &mut Ui, list: &str, id: &str, r: Rect) {
         let p = self.pal.clone();
-        let usual = self.catalog.controls.get(id).map_or_else(|| id.strip_prefix("socket:").unwrap_or_default().to_string(), |c| c.name.clone());
+        let usual = self.catalog.controls.get(id).map_or_else(|| id.strip_prefix("socket:").or(id.strip_prefix("heading:").map(heading_usual)).unwrap_or_default().to_string(), |c| c.name.clone());
         let name = self.called(id, &usual);
-        let socket = list == SOCKETS;
-        let across = socket || r.width() < 240.0;
+        let socket = id.starts_with("socket:");
+        let across = socket || (list != SOCKETS && r.width() < 240.0);
         self.spot(list, id, r, across);
         let b = ui.interact(r, ui.scope_id().with(("handle", list, id)), Sense::drag());
         let hot = b.hovered() || b.dragged();

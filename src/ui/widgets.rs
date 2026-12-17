@@ -769,8 +769,12 @@ pub fn spectrum(q: &Painter, p: &Palette, plot: Rect, levels: &[f32], x: impl Fn
 }
 
 /// The band that changes a frequency most, by its colour; none where all are near flat.
+/// The colour of the band that shapes a frequency most; where no band changes anything (a flat equalizer), the band
+/// nearest to it, so the sound always shows in the colours of the bands that would move it.
 pub fn tint(bands: &[crate::effects::Band], f: f32) -> Option<Color32> {
-    bands.iter().enumerate().filter(|(_, b)| b.on).map(|(i, b)| (i, b.response(f).abs())).filter(|x| x.1 > 0.4).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| crate::ui::eq::band_color(i, bands.len()))
+    let shaping = bands.iter().enumerate().filter(|(_, b)| b.on).map(|(i, b)| (i, b.response(f).abs())).filter(|x| x.1 > 0.4).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
+    let nearest = || bands.iter().enumerate().filter(|(_, b)| b.freq > 0.0).min_by(|a, b| (f / a.1.freq).log2().abs().total_cmp(&(f / b.1.freq).log2().abs())).map(|x| x.0);
+    shaping.or_else(nearest).map(|i| crate::ui::eq::band_color(i, bands.len()))
 }
 pub fn eq_graph(ui: &mut Ui, p: &Palette, height: f32, gains: &mut [f64], labels: &[String], range: f64, active: bool) -> Option<usize> { eq_graph_over(ui, p, height, gains, labels, range, active, &[]) }
 /// The equalizer with what plays drawn behind it. The bands are taken to be octaves from 31 Hz, as the usual ten are.

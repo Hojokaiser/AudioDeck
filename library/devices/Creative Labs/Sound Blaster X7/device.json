@@ -150,5 +150,14 @@
   "setup": {
     "linux": "AudioDeck needs read/write access to the X7's HID interface. Install the udev rule below on your system (not inside the Flatpak), then unplug and replug the X7.",
     "udevRule": "SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"041e\", ATTRS{idProduct}==\"323a\", TAG+=\"uaccess\""
-  }
+  },
+  // The X7 can't tell what is plugged in, so these are only listed, grouped by where they are.
+  "sockets": [
+    { "name": "Microphone", "place": "front" },
+    { "name": "Headphones", "place": "front", "out": true },
+    { "name": "Line in", "place": "back" },
+    { "name": "Optical in", "place": "back", "digital": true },
+    { "name": "Speakers", "place": "back", "out": true },
+    { "name": "Optical out", "place": "back", "out": true, "digital": true }
+  ]
 }
