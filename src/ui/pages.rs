@@ -19,6 +19,8 @@ use std::collections::HashMap;
 pub struct PageState {
     fx: HashMap<String, String>,
     preset_name: String,
+    /// The output whose main volume sits with the speaker levels on this page, so Output leaves it out.
+    pub master_with_speakers: Option<String>,
     /// The equalizer shows the right side (when left and right are apart).
     eq_right: bool,
     testing: Option<(String, usize)>,
@@ -187,9 +189,7 @@ impl App {
         let p = self.pal.clone();
         let Some(d) = &self.dev.clone() else { return };
         let Some(card) = &self.card_of(d).cloned() else { return };
-        let list = self.endpoints_of(d);
-        let outs: Vec<_> = list.iter().filter(|e| e.dir == Dir::Out).collect();
-        let Some(e) = outs.iter().max_by_key(|e| (e.speakers.len(), e.default)).map(|e| (*e).clone()) else { return };
+        let Some(e) = self.setup_end(d) else { return };
         let modes: Vec<_> = card.modes.iter().filter_map(|m| speakers::parse(&m.id, m.available)).collect();
         let now = modes.iter().find(|m| m.id == card.mode).cloned();
         let set = now.as_ref().map_or_else(|| speakers::of_channels(&e.channels), |m| m.set);
@@ -291,8 +291,10 @@ impl App {
             }).collect();
             if list.len() < 2 { return; }
             w::separator(ui, &p);
-            w::strips(ui, &p, list.len(), |ui, n| {
-                let (i, s, name) = list[n];
+            // the main volume first: every speaker follows it
+            w::strips(ui, &p, list.len() + 1, |ui, n| {
+                if n == 0 { self.fader(ui, &e, 0); return; }
+                let (i, s, name) = list[n - 1];
                 let mut v = e.channels[i].1 as f64 * 100.0;
                 let playing = self.pages.testing == Some((e.id.clone(), i));
                 let t = w::Strip { icon: if phones { "Headphones" } else if s == Some(Spk::Sub) { "SpeakerWireless" } else { "Speaker" }, label: name, hint: None, on: !e.muted, enabled: true, range: PERCENT, unit: "%", note: None,
@@ -433,6 +435,10 @@ impl App {
         self.spawn(move || system::test_tone(&e, i), |a, r| { a.pages.testing = None; if let Err(x) = r { a.toast(x, true); } });
     }
 
+    /// The output the speaker setup is about: the one with the most speakers.
+    pub fn setup_end(&self, d: &Device) -> Option<Endpoint> {
+        self.endpoints_of(d).into_iter().filter(|e| e.dir == Dir::Out).max_by_key(|e| (e.speakers.len(), e.default))
+    }
     fn endpoint(&mut self, ui: &mut Ui, e: &Endpoint) {
         let p = self.pal.clone();
         let (id, dir) = (e.id.clone(), e.dir);
@@ -443,6 +449,8 @@ impl App {
         if make { self.system.run(Action::Default { endpoint: id.clone(), dir }); }
         ui.add_space(8.0);
         // each speaker's level is on the speaker page, next to its picture
+        // the main volume of an output with speakers stands first in the speaker row, not twice
+        if self.pages.master_with_speakers.as_deref() == Some(e.id.as_str()) { self.endpoint_settings(ui, e); return; }
         let count = if e.channels.len() > 1 && e.dir == Dir::In { 1 + e.channels.len() } else { 1 };
         w::strips_and(ui, &p, count, |ui, i| match i { Some(n) => self.fader(ui, e, n), None => self.endpoint_settings(ui, e) });
     }

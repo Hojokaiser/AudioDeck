@@ -410,6 +410,9 @@ impl App {
         self.catalog.plain = self.dev.as_ref().is_some_and(|d| self.plain_profile(d));
         let (key, own) = (format!("page/{page}"), self.catalog.of_page(page));
         let ids: Vec<String> = self.view(&key, &own).into_iter().filter(|b| self.block_shows(b)).collect();
+        // the speaker row holds the main volume when it is on this page with two or more speakers
+        self.pages.master_with_speakers = self.dev.clone().filter(|_| ids.iter().any(|b| b == "@speakers/setup"))
+            .and_then(|d| self.setup_end(&d)).filter(|e| e.channels.len() > 1).map(|e| e.id);
         if self.edit.on { self.edit.used = self.in_use(); }
         if !self.edit.on && (page == "@sound" || self.catalog.speakers.as_deref() == Some(page)) { self.apart_notice(ui); }
         let widths: Vec<u8> = ids.iter().map(|b| self.layout.width(page, b)).collect();
