@@ -32,11 +32,16 @@ pub struct Catalog {
     pub replaced: Vec<String>,
 }
 
-const BUILT_IN: [(&str, &str, &str); 12] = [
-    ("@sound", "out", "Output"), ("@sound", "in", "Input"), ("@sound", "mode", "Linux profile"), ("@sound", "windows", "Windows"), ("@sound", "clock", "Quality and delay"),
-    ("@speakers", "setup", "Speaker setup"), ("@speakers", "sockets", "Sockets"), ("@speakers", "hear", "Hear yourself"),
-    ("@effects", "switch", "Effects on or off"), ("@effects", "mic", "Microphone"), ("@effects", "eq", "Equalizer"), ("@effects", "tone", "Tone and level"),
+/// AudioDeck's own blocks: their id, the page they are on, their name. Each page is about one direction: what comes out
+/// (Speakers, or the device's own speaker page), what goes in (Recording), and how it sounds (Equalizer & effects).
+const BUILT_IN: [(&str, &str, &str); 14] = [
+    ("@sound/default", "@speakers", "Listen on"), ("@sound/out", "@speakers", "Output"), ("@speakers/setup", "@speakers", "Speaker setup"), ("@speakers/sockets", "@speakers", "Sockets"), ("@sound/mode", "@speakers", "Linux profile"), ("@sound/windows", "@speakers", "Windows"),
+    ("@record/talk", "@record", "Talk into"), ("@sound/in", "@record", "Input"), ("@record/sockets", "@record", "Sockets"), ("@speakers/hear", "@record", "Hear yourself"),
+    ("@effects/switch", "@effects", "Effects on or off"), ("@effects/mic", "@effects", "Microphone"), ("@effects/eq", "@effects", "Equalizer"), ("@effects/tone", "@effects", "Tone and level"),
 ];
+/// The lists that hold the order of the output and of the input sockets.
+pub fn is_sockets(list: &str) -> bool { list == SOCKETS || list == SOCKETS_IN }
+pub const SOCKETS_IN: &str = "sockets-in";
 
 impl Catalog {
     pub fn build(panels: &IndexMap<String, PanelDef>) -> Catalog {
@@ -62,7 +67,15 @@ impl Catalog {
         let speakerish = |s: &SectionDef| s.controls.iter().all(|c| c.kind == "speakers" || (c.kind == "choice" && c.bind.as_ref().is_some_and(|b| outs.contains(b))));
         c.replaced = c.blocks.iter().filter(|(_, b)| b.index.is_some_and(|i| panels.get(&b.page).and_then(|p| p.sections.get(i)).is_some_and(|s| !s.controls.is_empty() && speakerish(s)))).map(|x| x.0.clone()).collect();
         (c.speakers, c.equalizer) = (with("speakers"), with("eq"));
-        for (page, id, name) in BUILT_IN { c.blocks.insert(format!("{page}/{id}"), Block { page: page.into(), index: None, name: name.into(), own: vec![] }); }
+        let speakers = c.speakers.clone().unwrap_or_else(|| "@speakers".into());
+        for (id, page, name) in BUILT_IN { c.blocks.insert(id.into(), Block { page: if page == "@speakers" { speakers.clone() } else { page.into() }, index: None, name: name.into(), own: vec![] }); }
+        // the hardware mixer has no page of its own: what plays goes with the speakers, what records with the recording
+        for (id, b) in c.blocks.iter_mut().filter(|b| b.1.page == "@mixer") {
+            let recording = panels.get("@mixer").and_then(|p| p.sections.get(b.index?)).and_then(|s| s.title.as_deref()) == Some("Recording");
+            b.page = if recording { "@record".into() } else { speakers.clone() };
+            b.name = format!("Hardware {}", b.name.to_lowercase());
+            let _ = id;
+        }
         // the chip's sidetone goes from the hardware mixer to "Hear yourself", next to the headphones
         let hear: Vec<String> = c.controls.iter().filter(|(k, i)| k.starts_with("@mixer/") && i.def.label.as_deref() == Some(HEAR_MIC)).map(|x| x.0.clone()).collect();
         for k in &hear {
@@ -78,10 +91,15 @@ impl Catalog {
         Some((b, panels.get(&b.page)?.sections.get(b.index?)?))
     }
     fn of_page(&self, page: &str) -> Vec<String> {
-        let theirs = self.speakers.as_deref() == Some(page);
-        let ours = ["@speakers/sockets", "@speakers/hear"].into_iter().filter(|_| theirs).map(String::from);
-        let first = ["@speakers/setup"].into_iter().filter(|_| theirs).map(String::from);
-        first.chain(self.blocks.iter().filter(|b| b.1.page == page && !(self.plain && b.0 == "@sound/mode") && !self.replaced.contains(b.0)).map(|b| b.0.clone())).chain(ours).collect()
+        let speakers = self.speakers.clone().unwrap_or_else(|| "@speakers".into());
+        let ours = |p: &str| BUILT_IN.iter().filter(|x| x.1 == p).map(|x| x.0.to_string()).collect::<Vec<_>>();
+        let theirs = |mixer: bool| self.blocks.iter().filter(|b| b.1.page == page && b.1.index.is_some() && b.0.starts_with("@mixer/") == mixer && !self.replaced.contains(b.0)).map(|b| b.0.clone()).collect::<Vec<_>>();
+        let v = if page == speakers {
+            // the setup first, the device's own blocks, then sockets, the chip's controls and the long profile list
+            let o = ours("@speakers");
+            [o[..3].to_vec(), theirs(false), o[3..4].to_vec(), theirs(true), o[4..].to_vec()].concat()
+        } else { [ours(page), theirs(false), theirs(true)].concat() };
+        v.into_iter().filter(|x| !(self.plain && x == "@sound/mode")).collect()
     }
 }
 /// What the hardware mixer calls the microphone played into the outputs.
@@ -122,7 +140,7 @@ pub struct Edit {
 
 /// 0 groups, 1 pages in the side panel, 2 blocks, 3 controls. Only things of one sort change places.
 /// Things only move within their own kind of list: sockets stay among sockets.
-fn sort(list: &str) -> u8 { if list == "side" { 0 } else if list.starts_with("side/") { 1 } else if list.starts_with("page/") { 2 } else if list == SOCKETS { 4 } else { 3 } }
+fn sort(list: &str) -> u8 { if list == "side" { 0 } else if list.starts_with("side/") { 1 } else if list.starts_with("page/") { 2 } else if is_sockets(list) { 4 } else { 3 } }
 /// The list that holds the order of a device's sockets ("socket:" and its name) and the headings over them ("heading:").
 pub const SOCKETS: &str = "sockets";
 /// What a heading is called until the user names it: the hardware's place, or "New heading" for one the user added.
@@ -172,16 +190,14 @@ impl App {
         }
         let Some(d) = self.dev.as_ref().filter(|d| !d.preview) else { return v };
         let mut add = |id: &str, t: &str, i: &str| v.push(("Sound device".into(), id.into(), t.into(), i.into()));
-        add("@sound", "Volume & setup", "VolumeHigh");
-        let out = self.endpoints_of(d).iter().any(|e| e.dir == Dir::Out);
-        if self.catalog.speakers.is_none() && (out || !self.jacks_of(d).is_empty()) {
-            add("@speakers", match (out, d.kind) { (false, _) => "Sockets", (_, k) if k.worn() => if self.jacks_of(d).is_empty() { "Headphones" } else { "Headphones" }, _ => "Speakers" },
-                match (out, d.kind) { (false, _) => "AudioInputStereoMinijack", (_, Kind::Headset) => "Headphones", _ => "SurroundSound" });
-        }
+        let (ends, jacks) = (self.endpoints_of(d), self.jacks_of(d));
+        let out = ends.iter().any(|e| e.dir == Dir::Out) || jacks.iter().any(|j| j.out) || self.set.follow;
+        if self.catalog.speakers.is_none() && out { add("@speakers", if d.kind.worn() { "Headphones" } else { "Speakers" }, if d.kind == Kind::Headset { "Headphones" } else { "SurroundSound" }); }
+        let input = ends.iter().any(|e| e.dir == Dir::In) || jacks.iter().any(|j| !j.out) || self.can_record(d) || (self.set.follow && self.default_end(Dir::In).is_some()) || !self.hear_controls(d).is_empty();
+        if input { add("@record", "Recording", "Microphone"); }
         // next to the device's own equalizer only while it is doing something
         let ends = self.endpoints_of(d);
         if !ends.is_empty() && (self.catalog.equalizer.is_none() || ends.iter().any(|e| self.set.effects.get(&crate::effects::key(e)).is_some_and(|c| c.on))) { add("@effects", if self.catalog.equalizer.is_some() { "Computer's equalizer" } else { "Equalizer & effects" }, "Equalizer"); }
-        if self.panels.contains_key("@mixer") { add("@mixer", "Hardware mixer", "TuneVertical"); }
         if cfg!(target_os = "linux") && d.hid.is_some() && d.profile.as_ref().is_some_and(|p| p.uses("hid")) && self.needs_access() { add("@access", "Device access", "ShieldKeyOutline"); }
         v
     }
@@ -251,7 +267,7 @@ impl App {
             return;
         }
         ui.add_space(if first { 0.0 } else { 10.0 });
-        let mut items = vec![("@apps", "Apps & default device", "Apps"), ("@devices", "My devices", "SpeakerMultiple"), ("@teach", "Teach a device", "SchoolOutline"), ("@settings", "Settings", "CogOutline")];
+        let mut items = vec![("@apps", "Apps", "Apps"), ("@devices", "My devices", "SpeakerMultiple"), ("@teach", "Teach a device", "SchoolOutline"), ("@settings", "Settings", "CogOutline")];
         if self.set.advanced { items.push(("@tools", "Developer tools", "Radar")); }
         let here = items.iter().any(|i| i.0 == self.page);
         if self.fold_bar(ui, "This computer", self.set.fold_computer, here) { self.set.fold_computer = !self.set.fold_computer; self.save(); }
@@ -325,17 +341,50 @@ impl App {
         let Some(d) = self.dev.clone().filter(|d| !d.preview) else { return false };
         let has = |dir: Dir| self.endpoints_of(&d).iter().any(|e| e.dir == dir);
         match id {
-            "@sound/out" | "@speakers/setup" => has(Dir::Out), "@sound/in" => has(Dir::In) || self.can_record(&d),
+            "@sound/out" | "@speakers/setup" => has(Dir::Out), "@sound/in" => has(Dir::In) || self.can_record(&d) || (self.set.follow && self.default_end(Dir::In).is_some()),
             "@sound/mode" => self.card_of(&d).is_some_and(|c| !self.screens_of(&d).is_empty() || c.modes.len() > 1),
-            "@sound/windows" => cfg!(windows), "@sound/clock" => self.st.clock.is_some(),
-            "@speakers/sockets" => !self.jacks_of(&d).is_empty(),
+            "@sound/windows" => cfg!(windows),
+            // choosing where sound goes belongs to "Default device" only
+            "@sound/default" => self.set.follow, "@record/talk" => self.set.follow,
+            "@speakers/sockets" => self.jacks_of(&d).iter().any(|j| j.out), "@record/sockets" => self.jacks_of(&d).iter().any(|j| !j.out),
             "@speakers/hear" => !b.own.is_empty() || !self.hear_controls(&d).is_empty(),
             "@effects/mic" => self.fx == Support::Yes && self.fx_now().is_some_and(|x| x.0.dir == Dir::In),
             _ => self.fx == Support::Yes && (has(Dir::Out) || has(Dir::In)),
         }
     }
     /// The heading of a built-in block. While editing the bar above the block has it.
-    pub fn head(&self, ui: &mut Ui, id: &str, usual: &str, about: Option<&str>) { if !self.edit.on { w::section(ui, &self.pal, self.layout.name(id).unwrap_or(usual), about); } }
+    pub fn head(&self, ui: &mut Ui, id: &str, usual: &str, about: Option<&str>) {
+        if self.edit.on { return; }
+        // under a folding title only what it is about
+        if self.titled { if let Some(a) = about { w::caption(ui, &self.pal, a); ui.add_space(6.0); } return; }
+        w::section(ui, &self.pal, self.layout.name(id).unwrap_or(usual), about);
+    }
+    fn folded(&self, id: &str) -> bool { self.pref("folded").is_some_and(|f| f.lines().any(|x| x == id)) }
+    /// A block under a title that folds it away, remembered per device. Big switches at the top of a page don't fold.
+    fn folding(&mut self, ui: &mut Ui, id: &str) {
+        let Some(b) = self.catalog.blocks.get(id) else { return };
+        let hero = id == "@effects/switch" || self.catalog.section(&self.panels, id).is_some_and(|(_, s)| s.style == "hero");
+        if hero { self.block(ui, id); return; }
+        let name = self.called(id, &b.name.clone());
+        let folded = self.folded(id);
+        let p = self.pal.clone();
+        ui.add_space(20.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+        let hot = resp.hovered();
+        w::icon_at(ui.painter(), pos2(r.left() + 8.0, r.center().y), if folded { "ChevronRight" } else { "ChevronDown" }, 18.0, if hot { p.a } else { p.text3 });
+        ui.painter().text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &name, semi(14.5), if hot { p.a } else { p.text });
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, !folded, &name));
+        if resp.on_hover_text(if folded { "Show" } else { "Fold away" }).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            let mut all: Vec<String> = self.pref("folded").map(|f| f.lines().map(String::from).collect()).unwrap_or_default();
+            if folded { all.retain(|x| x != id); } else { all.push(id.into()); }
+            self.set_pref("folded", all.join("\n"));
+        }
+        if folded { return; }
+        ui.add_space(4.0);
+        self.titled = true;
+        self.block(ui, id);
+        self.titled = false;
+    }
 
     fn block(&mut self, ui: &mut Ui, id: &str) {
         let usual = (self.pal.look, self.pal.scale);
@@ -347,8 +396,8 @@ impl App {
         // AudioDeck's own blocks; a profile's or the mixer's are drawn with what was put into them
         let ours = self.catalog.blocks.get(id).is_some_and(|b| b.index.is_none());
         match id {
-            "@sound/out" => self.ends(ui, Dir::Out), "@sound/in" => self.ends(ui, Dir::In), "@sound/mode" => self.mode(ui), "@sound/windows" => self.windows_sound(ui), "@sound/clock" => self.clock(ui),
-            "@speakers/setup" => self.speaker_setup(ui), "@speakers/sockets" => self.sockets(ui), "@speakers/hear" => self.hear(ui),
+            "@sound/default" => self.default_choice(ui, Dir::Out), "@record/talk" => self.default_choice(ui, Dir::In), "@sound/out" => self.ends(ui, Dir::Out), "@sound/in" => self.ends(ui, Dir::In), "@sound/mode" => self.mode(ui), "@sound/windows" => self.windows_sound(ui),
+            "@speakers/setup" => self.speaker_setup(ui), "@speakers/sockets" => self.sockets(ui, true), "@record/sockets" => self.sockets(ui, false), "@speakers/hear" => self.hear(ui),
             "@effects/switch" | "@effects/mic" | "@effects/eq" | "@effects/tone" => self.fx_block(ui, id),
             _ => { let spots = self.with_ctx(|c| { c.block(ui, id); std::mem::take(&mut c.spots) }); self.drawn = spots; }
         }
@@ -399,13 +448,13 @@ impl App {
         ui.add_space(60.0);
     }
     fn page_name(&self, page: &str) -> String {
-        let usual = match page { "@sound" => "Volume & setup", "@speakers" => "Speakers", "@effects" => "Equalizer & effects", x => self.panels.get(x).map_or(x, |d| &d.title) };
+        let usual = match page { "@record" => "Recording", "@speakers" => "Speakers", "@effects" => "Equalizer & effects", x => self.panels.get(x).map_or(x, |d| &d.title) };
         self.called(page, usual)
     }
 
     /// One block; while editing with a bar to move, size, rename and remove it, and handles on what is inside.
     fn framed(&mut self, ui: &mut Ui, page: &str, id: &str, across: bool) {
-        if !self.edit.on { self.block(ui, id); return; }
+        if !self.edit.on { self.folding(ui, id); return; }
         let p = self.pal.clone();
         let list = format!("page/{page}");
         let Some((usual, own, theirs)) = self.catalog.blocks.get(id).map(|b| (b.name.clone(), b.own.clone(), b.index.is_some())) else { return };
@@ -440,15 +489,16 @@ impl App {
             self.edit.own.insert(key.clone(), own.clone());
             let spots = std::mem::take(&mut self.drawn);
             if spots.is_empty() { self.spot(&key, "", if theirs { drawn } else { drawn.with_min_y(drawn.bottom() - 12.0) }, false); }
-            for (c, r) in spots { let list = if c.starts_with("socket:") || c.starts_with("heading:") { SOCKETS.to_string() } else { key.clone() }; self.handle(ui, &list, &c, r.expand2(vec2(0.0, 2.0))); }
-            if id == "@speakers/sockets" {
+            let sockets = if id == "@record/sockets" { SOCKETS_IN } else { SOCKETS };
+            for (c, r) in spots { let list = if c.starts_with("socket:") || c.starts_with("heading:") { sockets.to_string() } else { key.clone() }; self.handle(ui, &list, &c, r.expand2(vec2(0.0, 2.0))); }
+            if id == "@speakers/sockets" || id == "@record/sockets" {
                 ui.add_space(8.0);
                 if w::button(ui, &p, "Add a heading", Some("Plus"), false).clicked() {
-                    let taken = |x: &String| self.layout.lists.get(SOCKETS).is_some_and(|l| l.order.contains(x) || l.off.contains(x));
+                    let taken = |x: &String| self.layout.lists.get(sockets).is_some_and(|l| l.order.contains(x) || l.off.contains(x));
                     let new = (1..).map(|n| format!("heading:my {n}")).find(|x| !taken(x)).unwrap();
-                    let own = self.edit.own.get(SOCKETS).cloned().unwrap_or_default();
-                    self.arrange(|l| l.put(SOCKETS, &own, &new, &At::End));
-                    self.change(&new, "New heading", "New heading", SOCKETS);
+                    let own = self.edit.own.get(sockets).cloned().unwrap_or_default();
+                    self.arrange(|l| l.put(sockets, &own, &new, &At::End));
+                    self.change(&new, "New heading", "New heading", sockets);
                 }
                 w::caption(ui, &p, "Drag sockets under a heading. A heading holds the sockets after it.");
             }
@@ -473,7 +523,7 @@ impl App {
         let usual = self.catalog.controls.get(id).map_or_else(|| id.strip_prefix("socket:").or(id.strip_prefix("heading:").map(heading_usual)).unwrap_or_default().to_string(), |c| c.name.clone());
         let name = self.called(id, &usual);
         let socket = id.starts_with("socket:");
-        let across = socket || (list != SOCKETS && r.width() < 240.0);
+        let across = socket || (!is_sockets(list) && r.width() < 240.0);
         self.spot(list, id, r, across);
         let b = ui.interact(r, ui.scope_id().with(("handle", list, id)), Sense::drag());
         let hot = b.hovered() || b.dragged();
@@ -698,7 +748,7 @@ impl App {
     /// Where a block or control could go: list, name, page.
     fn places(&mut self, id: &str, from: &str) -> Vec<(String, String, String)> {
         // sockets belong to the device: they only change order and name
-        if from.is_empty() || from == SOCKETS { return vec![]; }
+        if from.is_empty() || is_sockets(from) { return vec![]; }
         let pages: Vec<(String, String)> = self.side().0.into_iter().flat_map(|g| g.items).filter(|i| i.0 != "@access").map(|i| (i.0, i.1)).collect();
         if sort(from) == 2 {
             return pages.into_iter().map(|(page, name)| (format!("page/{page}"), name, page)).filter(|x| x.0 != from).collect();

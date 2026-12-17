@@ -148,6 +148,8 @@ pub struct Ctx<'a> {
     pub layout: &'a Arranged,
     pub catalog: &'a Catalog,
     pub edit: bool,
+    /// A folding title is already drawn above the block.
+    pub titled: bool,
     /// Where each control was drawn (catalog id, place), collected while editing.
     pub spots: Vec<(String, Rect)>,
     /// The side a test sound is playing on.
@@ -195,7 +197,8 @@ impl Ctx<'_> {
         let (p, list) = (self.p, self.list(id));
         if s.style == "hero" { if !self.edit { ui.add_space(20.0); } w::hero(ui, p, |ui| self.hero(ui, s, &list, self.layout.name(id))); return; }
         // the bar above the block has the title while editing
-        if !self.edit { w::section(ui, p, self.layout.name(id).or(s.title.as_deref()).unwrap_or(""), s.description.as_deref()); }
+        if !self.edit && self.titled { if let Some(d) = &s.description { w::caption(ui, p, d); ui.add_space(6.0); } }
+        else if !self.edit { w::section(ui, p, self.layout.name(id).or(s.title.as_deref()).unwrap_or(""), s.description.as_deref()); }
         if list.is_empty() && !s.controls.is_empty() { w::card(ui, p, |ui| w::caption(ui, p, "Nothing here yet. Add something below, or drag it here.")); return; }
         self.parts(ui, &list, s.style == "card");
     }

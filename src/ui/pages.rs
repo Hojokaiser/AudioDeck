@@ -19,6 +19,8 @@ use std::collections::HashMap;
 pub struct PageState {
     fx: HashMap<String, String>,
     preset_name: String,
+    /// The equalizer shows the right side (when left and right are apart).
+    eq_right: bool,
     testing: Option<(String, usize)>,
     search: String,
     pub packs: Option<Result<PackIndex, String>>,
@@ -58,24 +60,24 @@ impl App {
     fn top(&self) -> f64 { if self.set.loud && cfg!(target_os = "linux") { 150.0 } else { 100.0 } }
 
     // ================================================================ Volume & setup
-    pub fn sound_page(&mut self, ui: &mut Ui) {
+    /// "Default device": where sound plays, or what apps record from, unless an app picks something else.
+    pub fn default_choice(&mut self, ui: &mut Ui, dir: Dir) {
         let p = self.pal.clone();
-        let Some(d) = self.dev.clone() else { return };
-        title(ui, &p, &self.called("@sound", &d.title), d.kind.describe());
-        ui.add_space(14.0);
-        if let Some(e) = self.st.error.clone() { w::card(ui, &p, |ui| { w::label(ui, "The computer's sound system isn't answering", semi(15.0), p.text); w::label(ui, &e, body(13.0), p.bad); }); }
-        let list = self.endpoints_of(&d);
-        if list.is_empty() && self.st.error.is_none() {
-            let off = self.card_of(&d).is_some_and(|c| c.mode == "off");
-            w::card(ui, &p, |ui| w::para(ui, &p, if off { "This device is switched off. Pick a profile below to use it." } else if !self.st.ready { "Looking…" } else if d.kind == Kind::Hdmi { "No monitor or TV with sound is connected to this card right now, or its mode is off." } else { "This device has no outputs or inputs in use right now." }));
-        }
-        self.blocks(ui, "@sound");
+        let (id, icon, name, about) = if dir == Dir::Out { ("@sound/default", "Speaker", "Listen on", "Sound plays here unless an app picks something else.") } else { ("@record/talk", "Microphone", "Talk into", "Apps record from here unless they pick something else.") };
+        self.head(ui, id, name, None);
+        let list: Vec<_> = self.st.endpoints.iter().filter(|e| e.dir == dir).cloned().collect();
+        let names: Vec<_> = list.iter().map(|e| (self.device_of(e).filter(|d| !e.name.starts_with(&d.title)).map_or(e.name.clone(), |d| format!("{}  ·  {}", d.title, e.name)), true)).collect();
+        let cur = list.iter().position(|e| e.default).map_or(if list.is_empty() { "Nothing found".to_string() } else { "Choose…".to_string() }, |i| names[i].0.clone());
+        let pick = w::card(ui, &p, |ui| w::row(ui, &p, Some(icon), name, Some(about), 380.0, |ui| w::dropdown(ui, name, 380.0, &cur, &names)));
+        if let Some(i) = pick { self.system.run(Action::Default { endpoint: list[i].id.clone(), dir }); }
     }
     pub fn ends(&mut self, ui: &mut Ui, dir: Dir) {
         let p = self.pal.clone();
         let Some(d) = self.dev.clone() else { return };
         self.head(ui, if dir == Dir::Out { "@sound/out" } else { "@sound/in" }, if dir == Dir::Out { "Output" } else { "Input" }, None);
-        let list: Vec<_> = self.endpoints_of(&d).into_iter().filter(|e| e.dir == dir).collect();
+        // "Default device": the output and input in use, even when the input is on another device
+        let list: Vec<_> = if self.set.follow { self.default_end(dir).into_iter().collect() } else { self.endpoints_of(&d).into_iter().filter(|e| e.dir == dir).collect() };
+        if self.set.follow && let Some(o) = list.first().and_then(|e| self.device_of(e)).filter(|o| o.key != d.key) { w::caption(ui, &p, &format!("On {}", o.title)); }
         if dir == Dir::In && list.is_empty() { w::card(ui, &p, |ui| self.from_row(ui, &d, None)); return; }
         for e in list { ui.push_id(&e.id, |ui| w::card(ui, &p, |ui| self.endpoint(ui, &e))); ui.add_space(6.0); }
     }
@@ -164,8 +166,20 @@ impl App {
         let Some(d) = self.dev.clone() else { return };
         title(ui, &p, &self.called("@speakers", if d.kind.worn() { if self.jacks_of(&d).is_empty() { "Headphones" } else { "Headphones" } } else { "Speakers" }), &d.title);
         ui.add_space(14.0);
-        if !self.endpoints_of(&d).iter().any(|e| e.dir == Dir::Out) { w::card(ui, &p, |ui| w::para(ui, &p, if self.st.ready { "This device isn't playing sound right now. Its mode is on the Volume & setup page." } else { "Looking…" })); }
+        if let Some(e) = self.st.error.clone() { w::card(ui, &p, |ui| { w::label(ui, "The computer's sound system isn't answering", semi(15.0), p.text); w::label(ui, &e, body(13.0), p.bad); }); }
+        if !self.endpoints_of(&d).iter().any(|e| e.dir == Dir::Out) && self.st.error.is_none() {
+            let off = self.card_of(&d).is_some_and(|c| c.mode == "off");
+            w::card(ui, &p, |ui| w::para(ui, &p, if off { "This device is switched off. Pick a profile further down to use it." } else if !self.st.ready { "Looking…" } else if d.kind == Kind::Hdmi { "No monitor or TV with sound is connected to this card right now, or its mode is off." } else { "This device isn't playing sound right now. Its Linux profile is further down this page." }));
+        }
         self.blocks(ui, "@speakers");
+    }
+    /// What goes in: the input, its sockets, hearing yourself and the chip's recording controls.
+    pub fn record_page(&mut self, ui: &mut Ui) {
+        let p = self.pal.clone();
+        let Some(d) = self.dev.clone() else { return };
+        title(ui, &p, &self.called("@record", "Recording"), &d.title);
+        ui.add_space(14.0);
+        self.blocks(ui, "@record");
     }
 
     /// The speaker picture, for every card: pick a layout, then test and level each speaker.
@@ -359,13 +373,15 @@ impl App {
             });
         });
     }
-    pub fn sockets(&mut self, ui: &mut Ui) {
+    /// The output sockets (on Speakers) or the input sockets (on Recording).
+    pub fn sockets(&mut self, ui: &mut Ui, out: bool) {
         let p = self.pal.clone();
         let Some(d) = &self.dev.clone() else { return };
-        let all = self.jacks_of(d);
+        let all: Vec<_> = self.jacks_of(d).into_iter().filter(|j| j.out == out).collect();
         if all.is_empty() { return; }
         let senses = all.iter().any(|j| j.plugged.is_some());
-        self.head(ui, "@speakers/sockets", "Sockets", Some(if senses { "Changes as you plug things in or pull them out." } else { "This device doesn't tell the computer what is plugged in, so these are only listed." }));
+        let list = if out { crate::ui::edit::SOCKETS } else { crate::ui::edit::SOCKETS_IN };
+        self.head(ui, if out { "@speakers/sockets" } else { "@record/sockets" }, "Sockets", Some(if senses { "Changes as you plug things in or pull them out." } else { "This device doesn't tell the computer what is plugged in, so these are only listed." }));
         // The device's own order: front panel first, each place under its heading. In Edit mode the user drags sockets
         // into any order, and adds, renames or removes headings; a heading holds the sockets after it.
         let mut sorted = all.clone();
@@ -375,7 +391,7 @@ impl App {
             if !j.place.is_empty() && (i == 0 || sorted[i - 1].place != j.place) { own.push(format!("heading:{}", j.place)); }
             own.push(format!("socket:{}", j.name));
         }
-        let order = self.view(crate::ui::edit::SOCKETS, &own);
+        let order = self.view(list, &own);
         let mut groups: Vec<(Option<(String, String)>, Vec<(String, crate::jacks::Jack)>)> = vec![(None, vec![])];
         for id in &order {
             if let Some(h) = id.strip_prefix("heading:") { groups.push((Some((id.clone(), self.called(id, crate::ui::edit::heading_usual(h)))), vec![])); }
@@ -501,7 +517,8 @@ impl App {
                 let now = names[cur].0.clone();
                 if let Some(i) = w::row(ui, &p, Some("AudioInputStereoMinijack"), "Play through", Some("Which socket or speaker"), 290.0, |ui| w::dropdown(ui, ("port", &e.id), 290.0, &now, &names)).filter(|i| *i != cur) { self.pick_end(&d, Some(e), dir, &does[i]); }
             }
-            self.speakers_row(ui, &d, e, line);
+            // only where the speaker setup isn't on the same page (the user may have moved Output elsewhere)
+            if Some(&self.page) != self.catalog.speakers.as_ref() && self.page != "@speakers" { self.speakers_row(ui, &d, e, line); }
         }
         if !e.formats.is_empty() {
             line(ui);
@@ -647,8 +664,27 @@ impl App {
             c.expert = i == 1;
             // the first time, expert starts from what basic was set to
             if c.expert && c.custom.is_empty() { c.custom = effects::BANDS.iter().zip(c.bands).map(|(f, g)| effects::Band { freq: *f, gain: g, q: 1.41, ..Default::default() }).collect(); }
+            if c.expert && c.right_custom.is_empty() { c.right_custom = effects::BANDS.iter().zip(c.right_bands).map(|(f, g)| effects::Band { freq: *f, gain: g, q: 1.41, ..Default::default() }).collect(); }
+        }
+        // left and right apart, like eqMac Pro: the right side is shown by swapping it in, and swapped back after
+        if e.channels.len() > 1 {
+            ui.add_space(6.0);
+            let sides = [Seg { label: "Left and right together", icon: None, on: !c.split }, Seg { label: "Left", icon: None, on: c.split && !self.pages.eq_right }, Seg { label: "Right", icon: None, on: c.split && self.pages.eq_right }];
+            if let Some(i) = w::segmented(ui, &p, w::segmented_width(ui, &sides), &sides) {
+                // the first time apart, the right side starts as a copy of what both had
+                if i > 0 && !c.split && c.right_bands == [0.0; 10] && c.right_custom.is_empty() { (c.right_bands, c.right_custom) = (c.bands, c.custom.clone()); }
+                c.split = i > 0;
+                self.pages.eq_right = i == 2;
+            }
         }
         ui.add_space(8.0);
+        let right = c.split && self.pages.eq_right;
+        if right { c.swap_sides(); }
+        self.equalizer_side(ui, c, key, e);
+        if right { c.swap_sides(); }
+    }
+    fn equalizer_side(&mut self, ui: &mut Ui, c: &mut Chain, key: &str, e: &Endpoint) {
+        let p = self.pal.clone();
         if c.expert { ui.push_id(key, |ui| self.expert_eq(ui, c, e)); return; }
         let all: Vec<(String, [f32; 10])> = PRESETS.iter().map(|x| (x.0.to_string(), x.1)).chain(self.set.my_presets.iter().cloned()).collect();
         let cur = all.iter().find(|x| x.1 == c.bands).map_or("Custom".to_string(), |x| x.0.clone());
@@ -680,24 +716,9 @@ impl App {
     // ================================================================ Apps
     pub fn apps_page(&mut self, ui: &mut Ui) {
         let p = self.pal.clone();
-        title(ui, &p, "Apps & default device", "Where sound goes, and how loud each app is.");
+        title(ui, &p, "Apps", "How loud each app is, and where it plays. Where sound goes unless an app picks something else is on Volume & setup.");
         if let Some(e) = self.st.error.clone() { ui.add_space(12.0); w::card(ui, &p, |ui| w::label(ui, &e, body(13.0), p.bad)); return; }
         let ends = self.st.endpoints.clone();
-        w::section(ui, &p, "Default device", None);
-        // each choice with the volume of what is chosen
-        w::in_pairs(ui, &p, 2, |ui, i| {
-            let (dir, icon, name, what) = [(Dir::Out, "Speaker", "Listen on", "Sound plays here unless an app picks something else."), (Dir::In, "Microphone", "Talk into", "Apps record from here unless they pick something else.")][i];
-            let list: Vec<_> = ends.iter().filter(|e| e.dir == dir).collect();
-            let now = list.iter().find(|e| e.default).map(|e| (*e).clone());
-            w::linked(ui, &p, |ui, level| {
-                if level { if let Some(e) = &now { ui.push_id(&e.id, |ui| self.fader(ui, e, 0)); } return; }
-                self.linked_head(ui, icon, name);
-                let names: Vec<_> = list.iter().map(|e| (e.name.clone(), true)).collect();
-                let cur = now.as_ref().map_or(if list.is_empty() { "Nothing found" } else { "Choose…" }, |e| &e.name);
-                if let Some(i) = w::dropdown(ui, name, ui.available_width() - 10.0, cur, &names) { self.system.run(Action::Default { endpoint: list[i].id.clone(), dir }); }
-                w::caption(ui, &p, what);
-            });
-        });
         let apps = self.st.apps.clone();
         for (dir, t, none) in [(Dir::Out, "Playing sound", "No app is playing sound right now. Start some music or a video and it appears here."), (Dir::In, "Using a microphone", "")] {
             let list: Vec<_> = apps.iter().filter(|a| a.dir == dir).collect();
@@ -922,6 +943,8 @@ impl App {
     pub fn settings_page(&mut self, ui: &mut Ui) {
         let p = self.pal.clone();
         title(ui, &p, "Settings", "How the whole app looks and works. What belongs to one device is under Edit, at the top of the side panel.");
+        // for the whole computer, not one device
+        if self.st.clock.is_some() { self.clock(ui); }
         w::section(ui, &p, "Look", None);
         w::card(ui, &p, |ui| {
             let skins = self.skins.clone();

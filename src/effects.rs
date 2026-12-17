@@ -72,6 +72,10 @@ pub struct Chain {
     /// The expert equalizer: any number of bands of any shape, used instead of `bands`.
     pub expert: bool,
     pub custom: Vec<Band>,
+    /// Left and right get their own equalizer (like eqMac Pro): channels on the right use these, all others the ones above.
+    pub split: bool,
+    pub right_bands: [f32; 10],
+    pub right_custom: Vec<Band>,
     /// The room: each speaker's place by channel name; nearer speakers are delayed and turned down, so all arrive at once and equally loud.
     pub room: bool,
     pub spots: BTreeMap<String, Spot>,
@@ -84,21 +88,29 @@ pub struct Chain {
     /// Microphones: silence anything below this level in dB (-90 = off).
     pub gate: f32,
 }
-impl Default for Chain { fn default() -> Self { Chain { on: false, bands: [0.0; 10], expert: false, custom: vec![], room: false, spots: BTreeMap::new(), bass: 0.0, treble: 0.0, preamp: 0.0, low_cut: 0.0, gate: -90.0 } } }
+impl Default for Chain { fn default() -> Self { Chain { on: false, bands: [0.0; 10], expert: false, custom: vec![], split: false, right_bands: [0.0; 10], right_custom: vec![], room: false, spots: BTreeMap::new(), bass: 0.0, treble: 0.0, preamp: 0.0, low_cut: 0.0, gate: -90.0 } } }
 
 impl Chain {
     /// Lower the signal by the largest boost, so effects can't distort.
     pub fn headroom(&self) -> f32 {
-        let eq = if self.expert { (0..60).map(|i| self.curve(20.0 * 1000f32.powf(i as f32 / 59.0))).fold(0.0, f32::max) } else { self.bands.iter().copied().fold(0.0, f32::max) };
+        let peak = |bands: &[f32; 10], custom: &[Band]| if self.expert { (0..60).map(|i| { let f = 20.0 * 1000f32.powf(i as f32 / 59.0); custom.iter().map(|b| b.response(f)).sum::<f32>() }).fold(0.0, f32::max) } else { bands.iter().copied().fold(0.0, f32::max) };
+        let mut eq = peak(&self.bands, &self.custom);
+        if self.split { eq = eq.max(peak(&self.right_bands, &self.right_custom)); }
         -(eq + self.bass.max(0.0).max(self.treble.max(0.0)))
     }
+    /// Shows and edits the right side's equalizer in place of the left's (call again to swap back).
+    pub fn swap_sides(&mut self) { std::mem::swap(&mut self.bands, &mut self.right_bands); std::mem::swap(&mut self.custom, &mut self.right_custom); }
+    /// Whether a channel ("Front right") takes the right side's equalizer.
+    fn on_right(&self, channel: &str) -> bool { self.split && channel.to_lowercase().contains("right") }
     fn gain(&self) -> f32 { self.preamp + self.headroom() }
     /// The expert equalizer's sum at a frequency, in dB.
     pub fn curve(&self, f: f32) -> f32 { self.custom.iter().map(|b| b.response(f)).sum() }
     /// The bands as the sound engine gets them: the ten fixed ones, or the expert ones that are on.
-    fn filters(&self) -> Vec<Band> {
-        if self.expert { return self.custom.iter().filter(|b| b.on).copied().collect(); }
-        BANDS.iter().zip(self.bands).map(|(f, g)| Band { on: true, filter: Filter::Peak, freq: *f, gain: g, q: 1.41 }).collect()
+    fn filters(&self) -> Vec<Band> { self.filters_of(false) }
+    fn filters_of(&self, right: bool) -> Vec<Band> {
+        let (bands, custom) = if right && self.split { (self.right_bands, &self.right_custom) } else { (self.bands, &self.custom) };
+        if self.expert { return custom.iter().filter(|b| b.on).copied().collect(); }
+        BANDS.iter().zip(bands).map(|(f, g)| Band { on: true, filter: Filter::Peak, freq: *f, gain: g, q: 1.41 }).collect()
     }
     /// Delay in seconds and level in dB for each channel, from where its speaker stands.
     pub fn placed(&self, channels: &[String]) -> Vec<(f32, f32)> {
@@ -107,7 +119,7 @@ impl Chain {
         channels.iter().map(|c| self.spots.get(c).map_or((0.0, 0.0), |s| ((far - s.distance()) / 343.0, 20.0 * (s.distance() / far).log10()))).collect()
     }
     /// What only a restart of the filters can change: the bands' shapes and number, and the room on or off.
-    pub fn shape(&self) -> (bool, Vec<Filter>, bool) { (self.expert, self.filters().iter().map(|b| b.filter).collect(), self.room) }
+    pub fn shape(&self) -> (bool, Vec<Filter>, Vec<Filter>, bool) { (self.expert, self.filters_of(false).iter().map(|b| b.filter).collect(), self.filters_of(true).iter().map(|b| b.filter).collect(), self.room) }
 }
 
 /// Chains by endpoint (see `key`).
@@ -152,7 +164,7 @@ fn controls(c: &Chain, dir: Dir, names: &[String]) -> Vec<(String, f32)> {
             v.push((format!("gate_{n}:Close Threshold"), open * 0.7));
         }
         v.push((format!("bass_{n}:Gain"), c.bass));
-        for (i, b) in c.filters().iter().enumerate() {
+        for (i, b) in c.filters_of(c.on_right(&names[n])).iter().enumerate() {
             v.push((format!("eq{i}_{n}:Freq"), b.freq));
             v.push((format!("eq{i}_{n}:Q"), b.q));
             if b.filter.gain() { v.push((format!("eq{i}_{n}:Gain"), b.gain)); }
@@ -181,7 +193,7 @@ fn pipewire_module(e: &Endpoint, c: &Chain) -> String {
                 get(&format!("gate_{n}:Open Threshold")), get(&format!("gate_{n}:Close Threshold"))));
         }
         chain.push(format!("{{ type = builtin name = bass_{n} label = bq_lowshelf control = {{ \"Freq\" = 110.0 \"Q\" = 0.707 \"Gain\" = {:.2} }} }}", c.bass));
-        for (i, b) in c.filters().iter().enumerate() {
+        for (i, b) in c.filters_of(c.on_right(&names[n])).iter().enumerate() {
             let gain = if b.filter.gain() { format!(" \"Gain\" = {:.2}", b.gain) } else { String::new() };
             chain.push(format!("{{ type = builtin name = eq{i}_{n} label = {} control = {{ \"Freq\" = {:.1} \"Q\" = {:.3}{gain} }} }}", b.filter.pipewire(), b.freq, b.q));
         }
@@ -228,11 +240,17 @@ pub fn apo_config(active: &[(&Endpoint, &Chain)]) -> String {
         let _ = write!(s, "\r\n# {}\r\nDevice: {guid}\r\nChannel: all\r\nPreamp: {:.1} dB\r\n", e.name, c.gain());
         if e.dir == Dir::In && c.low_cut > 0.0 { let _ = write!(s, "Filter: ON HP Fc {:.0} Hz\r\n", c.low_cut); }
         if c.bass != 0.0 { let _ = write!(s, "Filter: ON LSC 12 dB Fc 110 Hz Gain {:.1} dB\r\n", c.bass); }
-        for b in c.filters() {
-            if b.filter.gain() && b.gain == 0.0 { continue; }
-            let gain = if b.filter.gain() { format!(" Gain {:.1} dB", b.gain) } else { String::new() };
-            let _ = write!(s, "Filter: ON {} Fc {:.0} Hz{gain} Q {:.2}\r\n", b.filter.apo(), b.freq, b.q);
+        // left and right apart: Equalizer APO's channel names; the centre, subwoofer and left side take the main one
+        let sides: Vec<(Option<&str>, Vec<Band>)> = if c.split { vec![(Some("L C SUB RL SL"), c.filters_of(false)), (Some("R RR SR"), c.filters_of(true))] } else { vec![(None, c.filters())] };
+        for (channels, filters) in &sides {
+            if let Some(ch) = channels { let _ = write!(s, "Channel: {ch}\r\n"); }
+            for b in filters {
+                if b.filter.gain() && b.gain == 0.0 { continue; }
+                let gain = if b.filter.gain() { format!(" Gain {:.1} dB", b.gain) } else { String::new() };
+                let _ = write!(s, "Filter: ON {} Fc {:.0} Hz{gain} Q {:.2}\r\n", b.filter.apo(), b.freq, b.q);
+            }
         }
+        if c.split { s.push_str("Channel: all\r\n"); }
         if c.treble != 0.0 { let _ = write!(s, "Filter: ON HSC 12 dB Fc 6000 Hz Gain {:.1} dB\r\n", c.treble); }
         // the room: Equalizer APO names channels by number, in the device's order
         if c.room {
@@ -504,6 +522,23 @@ mod tests {
     pub fn ep(dir: Dir) -> Endpoint {
         Endpoint { id: "{0.0.0.00000000}.{abc}".into(), name: "Speakers".into(), card: String::new(), dir, channels: vec![("L".into(), 1.0), ("R".into(), 1.0)], muted: false, default: true,
             ports: vec![], port: String::new(), formats: vec![], format: String::new(), controls: vec![], layout: "[ FL, FR ]".into(), speakers: vec![] }
+    }
+    #[test]
+    fn left_and_right_apart() {
+        let mut e = ep(Dir::Out);
+        e.channels = vec![("Front left".into(), 1.0), ("Front right".into(), 1.0)];
+        let mut c = Chain { on: true, split: true, ..Default::default() };
+        c.bands[0] = 3.0;
+        c.right_bands[0] = -5.0;
+        let pw = pipewire_module(&e, &c);
+        assert!(pw.contains("name = eq0_0 label = bq_peaking control = { \"Freq\" = 31.0 \"Q\" = 1.410 \"Gain\" = 3.00"), "{pw}");
+        assert!(pw.contains("name = eq0_1 label = bq_peaking control = { \"Freq\" = 31.0 \"Q\" = 1.410 \"Gain\" = -5.00"), "{pw}");
+        let apo = apo_config(&[(&e, &c)]);
+        assert!(apo.contains("Channel: L C SUB RL SL\r\nFilter: ON PK Fc 31 Hz Gain 3.0 dB"), "{apo}");
+        assert!(apo.contains("Channel: R RR SR\r\nFilter: ON PK Fc 31 Hz Gain -5.0 dB"), "{apo}");
+        // together again: both sides play the same
+        c.split = false;
+        assert!(pipewire_module(&e, &c).contains("name = eq0_1 label = bq_peaking control = { \"Freq\" = 31.0 \"Q\" = 1.410 \"Gain\" = 3.00"));
     }
     #[test]
     fn boosts_never_clip() {

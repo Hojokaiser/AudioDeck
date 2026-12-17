@@ -31,6 +31,8 @@ pub struct Settings {
     /// 1 is the normal size of text and controls.
     pub size: f32,
     pub last_device: Option<String>,
+    /// "Default device" in the device list: show whichever device sound plays on now, and move along when that changes.
+    pub follow: bool,
     pub index_url: String,
     /// "profile id:key" → value, e.g. headphone type.
     pub prefs: BTreeMap<String, String>,
@@ -53,7 +55,7 @@ pub struct Settings {
     pub my_presets: Vec<(String, [f32; 10])>,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { skin: "studio-light".into(), controls: String::new(), toggles: String::new(), size: 1.0, last_device: None, fold_computer: false, accent: String::new(), index_url: String::new(), prefs: BTreeMap::new(), variants: BTreeMap::new(), advanced: false, check_community: true, loud: false, meters: true, visible: true, streams: vec![], effects: Chains::new(), my_presets: vec![] } }
+    fn default() -> Self { Settings { skin: "studio-light".into(), controls: String::new(), toggles: String::new(), size: 1.0, last_device: None, follow: false, fold_computer: false, accent: String::new(), index_url: String::new(), prefs: BTreeMap::new(), variants: BTreeMap::new(), advanced: false, check_community: true, loud: false, meters: true, visible: true, streams: vec![], effects: Chains::new(), my_presets: vec![] } }
 }
 fn settings_file() -> PathBuf { profile::data_dir().join("settings.json") }
 
@@ -112,6 +114,8 @@ pub struct App {
     pub edit: Edit,
     /// Where the last block's controls are, while editing.
     pub drawn: Vec<(String, Rect)>,
+    /// A folding title is drawn above the block being drawn now, so it leaves out its own.
+    pub titled: bool,
     /// What the driver reports about this device's sockets.
     jacks: Option<Vec<Jack>>,
     pub pages: crate::ui::pages::PageState,
@@ -128,7 +132,7 @@ impl App {
         let mut app = App {
             system: System::start(wake(&ctx)), effects: Effects::start(wake(&ctx)), fx: crate::effects::support(), st: Default::default(), raw: Default::default(), screens: Default::default(), sent: None,
             set, saved: None, lib: Library::default(), devices: vec![], dev: None, status: Status::Connecting, hub: Hub::default(), panels: IndexMap::new(), panel_errors: IndexMap::new(), nav: AppNav::default(), presets: vec![],
-            followed: None, meter: system::meter::Meter::new(wake(&ctx)), finder: crate::net::Finder::new(wake(&ctx)), casts: Default::default(), spectrum: Default::default(), moving: false, page: args.page.clone().unwrap_or_default(), skins: vec![], skin: Skin::default(), pal, images: Images::default(), jobs: channel(), toasts: vec![], confirm: None, speaker: None, layout: Default::default(), catalog: Catalog::default(), edit: Edit::default(), drawn: vec![], jacks: None, pages: Default::default(), started: Instant::now(), args, ctx,
+            followed: None, meter: system::meter::Meter::new(wake(&ctx)), finder: crate::net::Finder::new(wake(&ctx)), casts: Default::default(), spectrum: Default::default(), moving: false, page: args.page.clone().unwrap_or_default(), skins: vec![], skin: Skin::default(), pal, images: Images::default(), jobs: channel(), toasts: vec![], confirm: None, speaker: None, layout: Default::default(), catalog: Catalog::default(), edit: Edit::default(), drawn: vec![], titled: false, jacks: None, pages: Default::default(), started: Instant::now(), args, ctx,
         };
         app.rescan();
         app.watch();
@@ -315,12 +319,21 @@ impl App {
         }
     }
 
+    /// The output or input in use unless an app picks another.
+    pub fn default_end(&self, dir: Dir) -> Option<Endpoint> { self.st.endpoints.iter().find(|e| e.dir == dir && e.default).cloned() }
+    /// The device an output or input belongs to.
+    pub fn device_of(&self, e: &Endpoint) -> Option<Device> { self.devices.iter().find(|d| self.card_of(d).is_some_and(|c| c.id == e.card)).cloned() }
+    /// "Default device": open the device sound plays on now, on the same page.
+    fn follow_default(&mut self) {
+        let Some(d) = self.default_end(Dir::Out).and_then(|e| self.device_of(&e)) else { return };
+        if self.dev.as_ref().is_none_or(|x| x.key != d.key) { self.switch_to(d); }
+    }
     fn page_exists(&self) -> bool {
-        match self.page.as_str() { "" => false, "@sound" | "@speakers" => self.dev.as_ref().is_some_and(|d| !d.preview), "@setup" => self.dev.as_ref().is_some_and(|d| !d.preview), "@mixer" => self.panels.contains_key("@mixer"), x => x.starts_with('@') || self.panels.contains_key(x) || self.panel_errors.contains_key(x) }
+        match self.page.as_str() { "" => false, "@speakers" | "@record" => self.dev.as_ref().is_some_and(|d| !d.preview), "@setup" => self.dev.as_ref().is_some_and(|d| !d.preview), "@mixer" => self.panels.contains_key("@mixer"), x => x.starts_with('@') || self.panels.contains_key(x) || self.panel_errors.contains_key(x) }
     }
     pub fn home(&self) -> String {
         if let Some(i) = self.side().0.into_iter().flat_map(|g| g.items).next() { return i.0; }
-        if self.dev.is_some() { "@sound".into() } else { "@devices".into() }
+        if self.dev.is_some() { self.catalog.speakers.clone().unwrap_or_else(|| "@speakers".into()) } else { "@devices".into() }
     }
 
     fn load_pages(&mut self) {
@@ -474,6 +487,7 @@ impl App {
             let job = (self.st.endpoints.iter().map(|e| (e.id.clone(), e.layout.clone())).collect::<Vec<_>>(), self.set.effects.clone(), extra.clone());
             if self.sent.as_ref() != Some(&job) { self.effects.set(self.st.endpoints.clone(), self.set.effects.clone(), extra); self.sent = Some(job); }
         }
+        if self.set.follow && self.edit.on == false { self.follow_default(); }
         if self.saved.is_some_and(|t| t.elapsed() > Duration::from_millis(500)) { self.save_now(); }
         else if self.saved.is_some() { self.ctx.request_repaint_after(Duration::from_millis(200)); }
     }
@@ -511,7 +525,7 @@ impl App {
             _ => vec![],
         };
         let mut go = vec![];
-        let r = f(&mut Ctx { device_picture: mine, layout: &self.layout, catalog: &self.catalog, edit: self.edit.on, spots: vec![], p: &pal, hub: &mut self.hub, images: &mut self.images, profile: profile.as_deref(), variant: variant.as_ref(), panels: &self.panels, presets: &self.presets, device_title: &title, device_icon: icon, worn: self.dev.as_ref().is_some_and(|d| d.kind.worn()),
+        let r = f(&mut Ctx { device_picture: mine, layout: &self.layout, catalog: &self.catalog, edit: self.edit.on, titled: self.titled, spots: vec![], p: &pal, hub: &mut self.hub, images: &mut self.images, profile: profile.as_deref(), variant: variant.as_ref(), panels: &self.panels, presets: &self.presets, device_title: &title, device_icon: icon, worn: self.dev.as_ref().is_some_and(|d| d.kind.worn()),
             status: (&status.0, status.1), phones, wear: &wear, testing, speaker: &mut self.speaker, go: &mut go, live });
         for g in go {
             match g {
@@ -606,14 +620,19 @@ impl App {
                 let segs: Vec<_> = opts.keys().map(|o| Seg { label: o, icon: None, on: now.as_deref() == Some(o) }).collect();
                 if let Some(i) = w::segmented(ui, &p, ui.available_width(), &segs) { self.hub.write(&k, Val::Text(opts.get_index(i).unwrap().0.clone())); }
             }
-            let mut names: Vec<_> = devices.iter().map(|d| (d.title.clone(), true)).collect();
+            // first: whichever device sound plays on now
+            let mut names: Vec<_> = std::iter::once(("Default device (what plays now)".to_string(), true)).chain(devices.iter().map(|d| (d.title.clone(), true))).collect();
             if d.preview { names.push((format!("{} (preview)", d.title), true)); }
-            if names.len() > 1 {
-                let cur = if d.preview { names.last().unwrap().0.clone() } else { d.title.clone() };
+            if names.len() > 2 {
+                let cur = if d.preview { names.last().unwrap().0.clone() } else if self.set.follow { format!("Default · {}", d.title) } else { d.title.clone() };
                 pick = w::dropdown(ui, "device", ui.available_width(), &cur, &names);
             }
         });
-        if let Some(d) = pick.and_then(|i| devices.get(i)) { self.switch_to(d.clone()); }
+        match pick {
+            Some(0) => { self.set.follow = true; self.save(); self.follow_default(); }
+            Some(i) => if let Some(d) = devices.get(i - 1) { self.set.follow = false; self.save(); self.switch_to(d.clone()); },
+            None => {}
+        }
     }
 
     fn content(&mut self, ui: &mut Ui) {
@@ -626,7 +645,7 @@ impl App {
             });
             ui.add_space(14.0);
         }
-        if self.page == "@sound" && let Some(x) = self.offered() {
+        if self.page == self.home() && let Some(x) = self.offered() {
             w::hero(ui, &p, |ui| {
                 let about = format!("Adds what is special about your {}. From AudioDeck's shared library, {:.1} MB.", x.title, (x.size as f64 / 1e6).max(0.1));
                 let busy = self.pages.busy;
@@ -637,7 +656,7 @@ impl App {
         }
         let page = self.page.clone();
         match page.as_str() {
-            "@sound" => self.sound_page(ui), "@speakers" => self.speakers_page(ui), "@effects" => self.effects_page(ui), "@apps" => self.apps_page(ui), "@devices" => self.devices_page(ui),
+            "@sound" | "@mixer" => self.page = self.home(), "@speakers" => self.speakers_page(ui), "@record" => self.record_page(ui), "@effects" => self.effects_page(ui), "@apps" => self.apps_page(ui), "@devices" => self.devices_page(ui),
             "@access" => self.access_page(ui), "@teach" => self.teach_page(ui), "@setup" => self.setup_page(ui), "@settings" => self.settings_page(ui), "@tools" => self.tools_page(ui),
             id => if let Some(d) = self.panels.get(id).cloned() {
                 if id != "@mixer" && self.needs_access() { ui.multiply_opacity(0.55); } // nothing here is known yet
