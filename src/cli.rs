@@ -83,6 +83,8 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         "--help" | "-h" => println!("{HELP}"),
         #[cfg(target_os = "linux")]
         "--effects" => return Ok(crate::effects::helper()),
+        "--tray" => return Ok(crate::tray::run()),
+        "--background" => return Ok(crate::tray::background()),
         "--version" => println!("AudioDeck {}", env!("AUDIODECK_VERSION")),
         "--scan" => for d in devices(&lib) { println!("{:44} {:34} {}", d.title, d.key, d.profile.map_or("-".into(), |p| p.id.clone())); },
         "--list" => { let t = pick(&lib, dev.or(names.first().copied()))?; for n in t.defs.keys() { println!("{n:44} {}", t.read(n)?.map_or("-".into(), |v| v.text())); } }

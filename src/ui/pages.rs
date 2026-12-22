@@ -1188,6 +1188,9 @@ impl App {
         }
         w::section(ui, &p, "More", None);
         w::card(ui, &p, |ui| {
+            let mut tray = crate::tray::on();
+            if w::row(ui, &p, Some("Tray"), "Show in the system tray", Some("Starts with your computer as a tray icon, without opening the window. Click the icon to open AudioDeck."), 50.0, |ui| w::switch(ui, &p, &mut tray, "Show in the system tray")).changed() { crate::tray::set(tray); }
+            w::separator(ui, &p);
             w::row(ui, &p, Some("Download"), "Look for device profiles", Some("Gets the list of shared profiles from GitHub when AudioDeck starts. Nothing about your computer is sent."), 50.0, |ui| w::switch(ui, &p, &mut self.set.check_community, "Look for device profiles"));
             w::separator(ui, &p);
             w::row(ui, &p, Some("Radar"), "Show technical details", Some("Device ids, and developer tools for writing profiles"), 50.0, |ui| w::switch(ui, &p, &mut self.set.advanced, "Show technical details"));

@@ -12,6 +12,7 @@ finish-args:
   - --device=all               # sound cards: /dev/snd and /dev/hidraw*
   - --socket=pulseaudio
   - --filesystem=xdg-run/pipewire-0
+  - --talk-name=org.kde.StatusNotifierWatcher   # the tray icon
   - --system-talk-name=org.freedesktop.systemd1   # "Give permission" for USB devices; systemd asks for the password every time
 modules:
   # The runtime's PipeWire lacks the filter chain that the equalizer is made of. Kept apart in /app/pipewire, only the equalizer uses it.

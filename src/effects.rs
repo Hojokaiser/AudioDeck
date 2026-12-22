@@ -297,6 +297,8 @@ mod imp {
     fn conf() -> PathBuf { home("XDG_CONFIG_HOME", ".config").join("audiodeck/effects.conf") }
     fn unit() -> PathBuf { home("XDG_CONFIG_HOME", ".config").join("systemd/user").join(UNIT) }
     pub fn flatpak() -> bool { std::path::Path::new("/.flatpak-info").exists() }
+    /// Effects are switched on: AudioDeck has to start them at login.
+    pub fn wanted() -> bool { conf().exists() }
     fn ok(cmd: &str, args: &[&str]) -> bool { Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) }
     fn which(p: &str) -> Option<PathBuf> { std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(p)).find(|f| f.is_file()) }
 
@@ -361,7 +363,7 @@ mod imp {
         pub fn apply(active: &[(&Endpoint, &Chain)]) -> Result<(), String> {
             if active.is_empty() && extra().is_empty() {
                 // the helper ends by itself when its settings are gone
-                if std::fs::remove_file(conf()).is_ok() { login_start(false); }
+                if std::fs::remove_file(conf()).is_ok() { crate::tray::autostart(); }
                 return Ok(());
             }
             let text = pipewire_config(active);
@@ -376,7 +378,7 @@ mod imp {
             }
             write(conf(), &text)?;
             write(stamp(), &format!("{:?}", std::time::SystemTime::now()))?;
-            if !was_on { login_start(true); }
+            if !was_on { crate::tray::autostart(); }
             let names: Vec<String> = active.iter().map(|(e, _)| format!("audiodeck-{}\"", slug(&key(e)))).collect();
             let (begin, mut started) = (Instant::now(), None::<Instant>);
             while begin.elapsed() < Duration::from_secs(8) {
@@ -434,25 +436,6 @@ mod imp {
             }
             0
         }
-
-        /// Asks the desktop to start the helper at login (or not any more). Without an answer the effects still work until the next restart.
-        fn login_start(on: bool) {
-            std::thread::spawn(move || if let Err(e) = ask(on) { eprintln!("start at login: {e}"); });
-        }
-        fn ask(on: bool) -> zbus::Result<()> {
-            use zbus::{blocking::{Connection, Proxy}, zvariant::{OwnedObjectPath, Value}};
-            let bus = Connection::session()?;
-            let me = bus.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
-            let token = format!("audiodeck{}", on as u8);
-            let request = Proxy::new(&bus, "org.freedesktop.portal.Desktop", format!("/org/freedesktop/portal/desktop/request/{me}/{token}"), "org.freedesktop.portal.Request")?;
-            let mut answers = request.receive_signal("Response")?;
-            let portal = Proxy::new(&bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Background")?;
-            let options: std::collections::HashMap<&str, Value> = [("handle_token", Value::from(token)), ("reason", Value::from("Keep your equalizer and microphone effects on")), ("autostart", Value::from(on)),
-                ("commandline", Value::from(vec!["audiodeck", "--effects"]))].into();
-            let _: OwnedObjectPath = portal.call("RequestBackground", &("", options))?;
-            answers.next(); // the request is dropped if we leave before it is answered
-            Ok(())
-        }
     }
 
     /// Change a running filter without interrupting the sound.
@@ -497,6 +480,8 @@ mod imp {
 pub use imp::support;
 #[cfg(target_os = "linux")]
 pub use imp::own::helper;
+#[cfg(target_os = "linux")]
+pub use imp::{flatpak, wanted};
 
 /// Applies effects on a background thread.
 pub struct Effects { tx: std::sync::mpsc::Sender<(Vec<Endpoint>, Chains, String)>, pub errors: std::sync::mpsc::Receiver<String> }

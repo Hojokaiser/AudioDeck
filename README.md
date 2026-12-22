@@ -4,8 +4,9 @@ One control panel for every sound card, on Linux and Windows. No more separate a
 
 | | |
 |---|---|
-| ![Volume & setup as a mixing desk](docs/screenshots/volume.png) | ![Headphones of a Sound Blaster X7](docs/screenshots/headphones.png) |
-| ![Speaker setup and sockets of a built-in Realtek card](docs/screenshots/speakers-realtek.png) | ![Home page of a Sound Blaster X7](docs/screenshots/x7-home.png) |
+| ![Mixer of a Sound Blaster X7: playback and recording for each input and app](docs/screenshots/mixer.png) | ![Equalizer for listening and recording](docs/screenshots/equalizer.png) |
+| ![Speakers of a built-in Realtek card](docs/screenshots/speakers.png) | ![My devices, with network speakers](docs/screenshots/devices.png) |
+| ![Settings: look of every control](docs/screenshots/settings.png) | |
 
 ## What works with every card
 

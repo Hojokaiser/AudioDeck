@@ -24,6 +24,7 @@ mod session;
 mod speakers;
 mod system;
 mod template;
+mod tray;
 mod ui;
 
 use session::Val;
@@ -50,6 +51,10 @@ fn main() {
             }
         }
     }
+    // the Store app's startup task starts AudioDeck without arguments: then only the tray icon
+    #[cfg(windows)]
+    if crate::tray::started_by_windows() { std::process::exit(crate::tray::background()); }
+    let _window = if a.screenshot.is_none() { tray::ensure(); tray::window_lock() } else { None };
     if let Err(e) = window(a) {
         eprintln!("{e}");
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("AudioDeck").set_description(format!("The window couldn't be opened: {e}")).show();

@@ -238,7 +238,7 @@ pub fn parse_profile(text: &str) -> Result<Profile, String> {
 /// The folder Windows gives an app from the Microsoft Store; None for the plain program.
 /// Anything a Store app writes elsewhere in AppData lands in a private copy that Explorer and other programs don't see.
 #[cfg(windows)]
-fn store_dir() -> Option<PathBuf> {
+pub fn store_dir() -> Option<PathBuf> {
     use windows::{core::PWSTR, Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName};
     let (mut name, mut n) = ([0u16; 128], 128u32);
     let r = unsafe { GetCurrentPackageFamilyName(&mut n, Some(PWSTR(name.as_mut_ptr()))) };
