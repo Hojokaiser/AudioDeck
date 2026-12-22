@@ -30,6 +30,9 @@ mod ui;
 use session::Val;
 
 fn main() {
+    // the one crypto library in here, for downloads and Chromecast alike
+    #[allow(deprecated)] // as in cast: post-quantum key exchange is not needed here
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut a = app::Args::default();
     let mut it = args.iter();

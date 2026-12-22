@@ -14,6 +14,44 @@ finish-args:
   - --filesystem=xdg-run/pipewire-0
   - --talk-name=org.kde.StatusNotifierWatcher   # the tray icon
   - --system-talk-name=org.freedesktop.systemd1   # "Give permission" for USB devices; systemd asks for the password every time
+# parts of PipeWire that AudioDeck never starts
+cleanup:
+  - /pipewire/lib/pipewire-0.3/jack
+  - /pipewire/lib/pipewire-0.3/v4l2
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-combine-stream.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-echo-cancel.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-fallback-sink.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-netjack2-driver.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-netjack2-manager.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-parametric-equalizer.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-pipe-tunnel.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-protocol-pulse.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-protocol-simple.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-rtp-sap.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-rtp-sink.so
+  - /pipewire/lib/pipewire-0.3/libpipewire-module-rtp-source.so
+  - /pipewire/lib/spa-0.2/aec
+  - /pipewire/lib/spa-0.2/audiotestsrc
+  - /pipewire/lib/spa-0.2/videoconvert
+  - /pipewire/lib/spa-0.2/videotestsrc
+  - /pipewire/bin/pw-dot
+  - /pipewire/bin/pw-mididump
+  - /pipewire/bin/pw-mon
+  - /pipewire/bin/pw-profiler
+  - /pipewire/bin/pw-reserve
+  - /pipewire/bin/pw-top
+  - /pipewire/bin/pw-loopback
+  - /pipewire/bin/pw-container
+  - /pipewire/bin/pw-config
+  - /pipewire/bin/spa-*
+  - /pipewire/share/pipewire/filter-chain
+  - /pipewire/share/pipewire/filter-chain.conf
+  - /pipewire/share/pipewire/jack.conf
+  - /pipewire/share/pipewire/minimal.conf
+  - /pipewire/share/pipewire/pipewire-aes67.conf
+  - /pipewire/share/pipewire/pipewire-avb.conf
+  - /pipewire/share/pipewire/pipewire-pulse.conf
+  - /pipewire/share/pipewire/pipewire-pulse.conf.avail
 modules:
   # The runtime's PipeWire lacks the filter chain that the equalizer is made of. Kept apart in /app/pipewire, only the equalizer uses it.
   - name: pipewire

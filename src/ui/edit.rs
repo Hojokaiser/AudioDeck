@@ -467,6 +467,13 @@ impl App {
         self.spot(&key, "", Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 40.0)), false);
         ui.add_space(60.0);
     }
+    /// On the Mixer: true for a Recording block, false for a Playback one, None for one shown under both.
+    fn mix_side(&self, id: &str) -> Option<bool> {
+        let name = self.catalog.blocks.get(id).map(|b| b.name.as_str());
+        if id == "@mixer/recorded" || id.starts_with("@record/") || name == Some(crate::mixer::RECORDED) { Some(true) }
+        else if id == "@mixer/heard" || id == "@speakers/hear" || name == Some(crate::mixer::HEARD) { Some(false) }
+        else { None }
+    }
     fn page_name(&self, page: &str) -> String {
         let usual = match page { "@record" => "Recording", "@mixer" => "Mixer", "@speakers" => "Speakers", "@effects" => "Equalizer & effects", x => self.panels.get(x).map_or(x, |d| &d.title) };
         self.called(page, usual)
@@ -474,7 +481,16 @@ impl App {
 
     /// One block; while editing with a bar to move, size, rename and remove it, and handles on what is inside.
     fn framed(&mut self, ui: &mut Ui, page: &str, id: &str, across: bool) {
-        if !self.edit.on { self.folding(ui, id); return; }
+        if !self.edit.on {
+            // the Mixer's tab: only Playback's blocks, or only Recording's
+            if page == crate::mixer::PAGE && let Some(rec) = self.mix_side(id) {
+                if rec != self.pages.mix_rec { return; }
+                // the tab already names it: no folding title of its own
+                if id.starts_with("@mixer/") { ui.add_space(10.0); self.titled = true; self.block(ui, id); self.titled = false; return; }
+            }
+            self.folding(ui, id);
+            return;
+        }
         let p = self.pal.clone();
         let list = format!("page/{page}");
         let Some((usual, own, theirs)) = self.catalog.blocks.get(id).map(|b| (b.name.clone(), b.own.clone(), b.index.is_some())) else { return };

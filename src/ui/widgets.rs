@@ -716,7 +716,7 @@ pub fn beside<R>(ui: &mut Ui, narrow: bool, f: impl FnOnce(&mut Ui) -> R) -> R {
 /// Drop-down list. Returns the new index.
 pub fn dropdown(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, current: &str, items: &[(String, bool)]) -> Option<usize> {
     let mut hit = None;
-    let width = width.min(ui.available_width()).max(90.0);
+    let width = width.min(ui.available_width()).max(60.0);
     let c = ComboBox::from_id_salt(id).width(width).height(340.0).truncate().selected_text(current).show_ui(ui, |ui| {
         ui.spacing_mut().interact_size.y = 26.0;
         for (i, (t, ok)) in items.iter().enumerate() {
@@ -1220,10 +1220,16 @@ pub fn extra(ui: &mut Ui, p: &Palette, e: &Extra) -> ExtraHit {
         let (changed, clicked) = strip(ui, p, &s, &mut v);
         hit = ExtraHit { value: changed.then_some(v), clicked, pick: None };
         if let Some((cur, names)) = &e.choice {
-            let width = strip_width(p).map_or(160.0, |x| x - 8.0);
-            let room = ((width - 34.0) / 7.2).max(6.0) as usize;
+            // inside the strip, centred under its button, with the arrow counted in
+            let outer = strip_width(p).unwrap_or(180.0);
+            let width = outer - 36.0;
+            let room = ((width - 6.0) / 7.2).max(6.0) as usize;
             let short = if cur.chars().count() > room { format!("{}…", cur.chars().take(room - 1).collect::<String>().trim_end()) } else { cur.clone() };
-            hit.pick = dropdown(ui, ("extra", &e.id), width, &short, names);
+            ui.allocate_ui_with_layout(vec2(outer, 0.0), Layout::top_down(Align::Center), |ui| {
+                ui.set_width(outer);
+                ui.add_space(8.0);
+                hit.pick = dropdown(ui, ("extra", &e.id), width, &short, names);
+            });
         }
     });
     hit

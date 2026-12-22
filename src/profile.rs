@@ -11,10 +11,6 @@ use std::path::{Path, PathBuf};
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool { *v == T::default() }
 
-/// A mixer control a newer Linux driver brings: `control` is its name there, such as "Line In Playback Volume".
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Waiting { pub name: String, pub icon: String, pub control: String, pub why: String }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -33,7 +29,6 @@ pub struct Profile {
     /// The sockets on the device. None: what the computer finds. Empty: it has none.
     #[serde(skip_serializing_if = "Option::is_none")] pub sockets: Option<Vec<SocketDef>>,
     /// Mixer controls the device has but Linux's driver doesn't offer yet: shown greyed out until it does.
-    #[serde(skip_serializing_if = "Vec::is_empty")] pub waiting: Vec<Waiting>,
     #[serde(rename = "match")] pub matches: Vec<MatchRule>,
     pub transports: BTreeMap<String, Transport>,
     pub commands: IndexMap<String, Command>,
