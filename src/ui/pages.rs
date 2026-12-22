@@ -851,7 +851,7 @@ impl App {
                         max: 150.0, value: level as f64 * 100.0, level: self.loudness(e, None), decibels: false, button: (if on { "On" } else { "Off" }.into(), on), choice: None, first: false, group: HARDWARE }
                 }
                 It::Waiting(x) => w::Extra { id: format!("waiting {}", x.control), icon: ["Microphone", "Import", "Bluetooth", "Toslink", "Usb", "Disc"].into_iter().find(|i| *i == x.icon).unwrap_or("Import"), label: x.name.clone(), hint: Some(x.why.clone()), on: false, enabled: false,
-                    max: 100.0, value: 0.0, level: None, decibels: false, button: ("Linux update".into(), false), choice: None, first: false, group: HARDWARE },
+                    max: 100.0, value: 0.0, level: None, decibels: false, button: ("Not on Linux".into(), false), choice: None, first: false, group: HARDWARE },
                 It::App(a) if play => {
                     let v = a.volume as f64 * 100.0;
                     let choice = (a.movable && to.len() > 1).then(|| (to.iter().find(|e| e.id == a.endpoint).map_or("Default device".to_string(), |e| e.name.clone()), to.iter().map(|e| (e.name.clone(), true)).collect()));
