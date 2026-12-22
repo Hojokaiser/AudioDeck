@@ -152,6 +152,16 @@
     "udevRule": "SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"041e\", ATTRS{idProduct}==\"323a\", TAG+=\"uaccess\""
   },
   // The X7 can't tell what is plugged in, so these are only listed, grouped by where they are.
+  // Its own mix of the inputs into the speakers (Creative's "Monitoring"): units 15 to 19 of its mixer.
+  // Linux's driver leaves them out before the fix of 8 December 2026 ("Skip controls of UAC2/3 mixer units with short bitmap").
+  "waiting": [
+    { "name": "USB Host", "icon": "Usb", "control": "USB Host Playback Volume", "why": "The X7 can play this input through the speakers. Linux's driver offers it from a coming update (December 2026 fix); then it works here by itself." },
+    { "name": "Digital in", "icon": "Toslink", "control": "SPDIF-In Playback Volume", "why": "The X7 can play this input through the speakers. Linux's driver offers it from a coming update (December 2026 fix); then it works here by itself." },
+    { "name": "Bluetooth", "icon": "Bluetooth", "control": "Bluetooth Playback Volume", "why": "The X7 can play this input through the speakers. Linux's driver offers it from a coming update (December 2026 fix); then it works here by itself." },
+    { "name": "Line In", "icon": "Import", "control": "Line In Playback Volume", "why": "The X7 can play this input through the speakers. Linux's driver offers it from a coming update (December 2026 fix); then it works here by itself." },
+    { "name": "Mic-In/Mic Array", "icon": "Microphone", "control": "Mic-In/Mic Array Playback Volume", "why": "The X7 can play this input through the speakers. Linux's driver offers it from a coming update (December 2026 fix); then it works here by itself." }
+  ],
+
   "sockets": [
     { "name": "Microphone", "place": "front" },
     { "name": "Headphones", "place": "front", "out": true },

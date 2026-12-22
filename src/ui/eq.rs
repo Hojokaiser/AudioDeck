@@ -24,7 +24,9 @@ impl App {
     /// What the device plays (or hears) right now, split into frequencies; empty where it can't be measured.
     pub fn live_spectrum(&mut self, ui: &Ui, e: &Endpoint) -> Vec<f32> {
         if !cfg!(target_os = "linux") || !self.set.meters { return vec![]; }
-        let source = if e.dir == Dir::Out { format!("{}.monitor", e.id) } else { e.id.clone() };
+        // an app's own equalizer: what its stand-in carries
+        let id = if crate::effects::is_app(e) { crate::effects::app_node(e) } else { e.id.clone() };
+        let source = if e.dir == Dir::Out { format!("{id}.monitor") } else { id };
         let ctx = ui.ctx().clone();
         self.spectrum.get(&source, move || ctx.request_repaint_after(std::time::Duration::from_millis(50)))
     }

@@ -129,7 +129,7 @@ impl Backend {
                 let on = names.get(&(dir, a[key].as_u64().unwrap_or(u64::MAX))).cloned().unwrap_or_default();
                 let on = st.endpoints.iter().find(|e| e.dir == dir && on.ends_with(&format!(".{}", crate::effects::tag(e)))).map_or(on, |e| e.id.clone());
                 st.apps.push(App { id: a["index"].as_u64().unwrap_or(0).to_string(), name: app, dir, volume: channels(&a).iter().map(|c| c.1).fold(0.0, f32::max), muted: a["mute"].as_bool().unwrap_or(false),
-                    endpoint: on, movable: true });
+                    endpoint: on, movable: true, node: prop(&a, "object.id").to_string() });
             }
         }
         if self.has_clock {

@@ -302,7 +302,7 @@ impl Backend {
             let mut name = if system { "System sounds".into() } else { s.GetDisplayName().map(|p| take(p)).unwrap_or_default() };
             if name.is_empty() || name.starts_with('@') { name = process_name(pid); }
             if name.is_empty() { return; }
-            out.push(App { id, name, dir, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().map(|b| b.as_bool()).unwrap_or(false), endpoint: endpoint.into(), movable: false });
+            out.push(App { id, name, dir, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().map(|b| b.as_bool()).unwrap_or(false), endpoint: endpoint.into(), movable: false, node: String::new() });
         });
     }
 

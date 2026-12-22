@@ -9,7 +9,7 @@ use eframe::egui::*;
 impl App {
     pub fn network_devices(&mut self, ui: &mut Ui) {
         let p = self.pal.clone();
-        w::section(ui, &p, "Network devices", Some("Speakers, Chromecasts, TVs and other computers on your home network. Set one to Output or Input and it is a sound device like the ones plugged in: in this list above, with volume and equalizer, for any app."));
+        w::section(ui, &p, "Network devices", Some("Speakers, Chromecasts, TVs and other computers on your home network. Switch one on and it is a sound device like the ones plugged in: in this list above, with volume and equalizer, for any app."));
         if cfg!(windows) { w::card(ui, &p, |ui| w::caption(ui, &p, "Not on Windows yet.")); return; }
         // what is in use, and what the last search found
         let mut rows: Vec<Target> = self.set.streams.clone();
@@ -26,7 +26,7 @@ impl App {
             for e in self.finder.errors().into_iter().chain(self.casts.errors.lock().unwrap().iter().cloned()) { w::caption(ui, &p, &e); }
             if rows.is_empty() { return; }
             w::separator(ui, &p);
-            let cols = [0.29, 0.12, 0.25, 0.15, 0.19];
+            let cols = [0.27, 0.12, 0.18, 0.14, 0.29];
             let room = ui.available_width();
             let cell = |ui: &mut Ui, i: usize, t: &str, font: FontId, color: Color32, icon: Option<&str>| {
                 ui.allocate_ui_with_layout(vec2(room * cols[i], 30.0), Layout::left_to_right(Align::Center), |ui| {
@@ -37,7 +37,7 @@ impl App {
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                for (i, h) in ["Name", "Type", "Model", "Address", "Use as"].iter().enumerate() { cell(ui, i, h, semi(12.5), p.text2, (i == 0).then_some("")); }
+                for (i, h) in ["Name", "Type", "Model", "Address", "On"].iter().enumerate() { cell(ui, i, h, semi(12.5), p.text2, (i == 0).then_some("")); }
             });
             for t in &rows {
                 w::separator(ui, &p);
@@ -50,9 +50,21 @@ impl App {
                     cell(ui, 1, kind.name(), body(13.0), p.text2, None);
                     cell(ui, 2, &model, body(13.0), p.text2, None);
                     cell(ui, 3, &t.ip, body(13.0), p.text2, None);
+                    // the app's on/off, and which way the sound goes where it can go both ways
                     let uses = kind.uses();
-                    let names: Vec<(String, bool)> = uses.iter().map(|u| (u.name().to_string(), true)).collect();
-                    if let Some(i) = w::dropdown(ui, ("use", t.key()), room * cols[4] - 6.0, now.name(), &names) { set = Some((t.clone(), uses[i])); }
+                    let both = uses.contains(&Use::Output) && uses.contains(&Use::Input);
+                    ui.allocate_ui_with_layout(vec2(room * cols[4], 36.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let mut on = now != Use::Off;
+                        if w::switch(ui, &p, &mut on, &t.name).changed() {
+                            // switched on, it is an output first: the choice beside it turns it into an input
+                            set = Some((t.clone(), if !on { Use::Off } else if uses.contains(&Use::Output) { Use::Output } else { Use::Input }));
+                        }
+                        if both && on {
+                            let segs = [Use::Output, Use::Input].map(|u| w::Seg { label: u.name(), icon: None, on: now == u });
+                            if let Some(i) = w::segmented(ui, &p, (room * cols[4] - 66.0).min(190.0), &segs) { set = Some((t.clone(), [Use::Output, Use::Input][i])); }
+                        }
+                    });
                 }));
             }
         });

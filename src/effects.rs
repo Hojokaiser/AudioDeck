@@ -145,6 +145,19 @@ pub const PRESETS: &[(&str, [f32; 10])] = &[
     ("Late night", [-4.0, -3.0, -1.0, 0.5, 2.0, 2.5, 2.0, 1.0, 0.0, -1.0]),
 ];
 
+/// An equalizer for one app (Linux): a stand-in output, or input, that the app's sound goes through on its way to the
+/// default device, so the device's own equalizer still follows. Its key is "app.out.<app>" or "app.in.<app>".
+pub fn app_key(dir: Dir, name: &str) -> String { format!("app.{}.{name}", if dir == Dir::Out { "out" } else { "in" }) }
+pub fn is_app(e: &Endpoint) -> bool { e.id.starts_with("app.") }
+/// The stand-in for an app key, as if it were a stereo device.
+pub fn app_endpoint(key: &str) -> Option<Endpoint> {
+    let (d, name) = key.strip_prefix("app.")?.split_once('.')?;
+    let dir = match d { "out" => Dir::Out, "in" => Dir::In, _ => return None };
+    Some(Endpoint { id: key.into(), name: name.into(), card: String::new(), dir, channels: vec![("front-left".into(), 1.0), ("front-right".into(), 1.0)], muted: false, default: false,
+        ports: vec![], port: String::new(), formats: vec![], format: String::new(), controls: vec![], layout: "[ FL FR ]".into(), speakers: vec![] })
+}
+/// The PipeWire node an app is moved to, to go through its own equalizer.
+pub fn app_node(e: &Endpoint) -> String { format!("{}.audiodeck-{}", if e.dir == Dir::Out { "effect_input" } else { "effect_output" }, slug(&key(e))) }
 /// How the effects of an endpoint are called in the sound server.
 #[cfg(target_os = "linux")]
 pub fn tag(e: &Endpoint) -> String { format!("audiodeck-{}", slug(&key(e))) }
@@ -206,8 +219,9 @@ fn pipewire_module(e: &Endpoint, c: &Chain) -> String {
         nodes.extend(chain);
     }
     let layout = if e.layout.trim().is_empty() { match e.channels.len() { 1 => "[ MONO ]".into(), _ => "[ FL FR ]".into() } } else { e.layout.clone() };
-    let smart = format!("filter.smart = true filter.smart.name = \"audiodeck-{name}\" filter.smart.target = {{ node.name = \"{}\" }}", e.id);
-    let label = e.name.replace(['"', '\\'], "");
+    // an app's equalizer is not tied to a device: it plays on into the default one
+    let smart = if is_app(e) { String::new() } else { format!("filter.smart = true filter.smart.name = \"audiodeck-{name}\" filter.smart.target = {{ node.name = \"{}\" }}", e.id) };
+    let label = if is_app(e) { format!("{} equalizer", e.name) } else { e.name.clone() }.replace(['"', '\\'], "");
     let (cap, play) = match e.dir {
         Dir::Out => (format!("node.name = \"effect_input.audiodeck-{name}\" media.class = Audio/Sink {smart}"), format!("node.name = \"effect_output.audiodeck-{name}\" node.passive = true")),
         Dir::In => (format!("node.name = \"effect_input.audiodeck-{name}\" node.passive = true"), format!("node.name = \"effect_output.audiodeck-{name}\" media.class = Audio/Source {smart}")),
@@ -235,7 +249,8 @@ context.modules = [\n  { name = libpipewire-module-rt args = { nice.level = -11 
 /// Equalizer APO commands. Devices are selected by their GUID.
 pub fn apo_config(active: &[(&Endpoint, &Chain)]) -> String {
     let mut s = String::from("# Written by AudioDeck: the equalizer and effects you switched on. Changes are overwritten.\r\n");
-    for (e, c) in active {
+    // an app's own equalizer needs PipeWire; Windows has no way to put one app's sound through a filter
+    for (e, c) in active.iter().filter(|x| !is_app(x.0)) {
         let guid = e.id.rsplit_once('.').map_or(&*e.id, |x| x.1);
         let _ = write!(s, "\r\n# {}\r\nDevice: {guid}\r\nChannel: all\r\nPreamp: {:.1} dB\r\n", e.name, c.gain());
         if e.dir == Dir::In && c.low_cut > 0.0 { let _ = write!(s, "Filter: ON HP Fc {:.0} Hz\r\n", c.low_cut); }
@@ -522,6 +537,23 @@ mod tests {
     pub fn ep(dir: Dir) -> Endpoint {
         Endpoint { id: "{0.0.0.00000000}.{abc}".into(), name: "Speakers".into(), card: String::new(), dir, channels: vec![("L".into(), 1.0), ("R".into(), 1.0)], muted: false, default: true,
             ports: vec![], port: String::new(), formats: vec![], format: String::new(), controls: vec![], layout: "[ FL, FR ]".into(), speakers: vec![] }
+    }
+    #[test]
+    fn app_equalizer() {
+        let key = app_key(Dir::Out, "Firefox");
+        let e = app_endpoint(&key).unwrap();
+        assert!(is_app(&e) && e.dir == Dir::Out && e.name == "Firefox");
+        assert_eq!(app_node(&e), "effect_input.audiodeck-app-out-Firefox");
+        let c = Chain { on: true, bands: [3.0; 10], ..Default::default() };
+        let conf = pipewire_config(&[(&e, &c)]);
+        println!("{conf}");
+        // not tied to a device, so it plays on into the default one
+        assert!(conf.contains("node.name = \"effect_input.audiodeck-app-out-Firefox\" media.class = Audio/Sink") && !conf.contains("filter.smart"));
+        assert!(conf.contains("Firefox equalizer"));
+        // Windows can't do it: nothing is written for it
+        assert!(!apo_config(&[(&e, &c)]).contains("Firefox"));
+        assert_eq!(app_endpoint("app.in.Discord").map(|e| e.dir), Some(Dir::In));
+        assert!(app_endpoint("alsa_output.x").is_none());
     }
     #[test]
     fn left_and_right_apart() {

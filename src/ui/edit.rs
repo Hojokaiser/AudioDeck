@@ -34,10 +34,11 @@ pub struct Catalog {
 
 /// AudioDeck's own blocks: their id, the page they are on, their name. Each page is about one direction: what comes out
 /// (Speakers, or the device's own speaker page), what goes in (Recording), and how it sounds (Equalizer & effects).
-const BUILT_IN: [(&str, &str, &str); 14] = [
+const BUILT_IN: [(&str, &str, &str); 16] = [
     ("@sound/default", "@speakers", "Listen on"), ("@sound/out", "@speakers", "Output"), ("@speakers/setup", "@speakers", "Speaker setup"), ("@speakers/sockets", "@speakers", "Sockets"), ("@sound/mode", "@speakers", "Linux profile"), ("@sound/windows", "@speakers", "Windows"),
-    ("@record/talk", "@record", "Talk into"), ("@sound/in", "@record", "Input"), ("@record/sockets", "@record", "Sockets"), ("@speakers/hear", "@record", "Hear yourself"),
+    ("@record/talk", "@mixer", "Talk into"), ("@sound/in", "@mixer", "Input"), ("@record/sockets", "@mixer", "Sockets"), ("@speakers/hear", "@mixer", "Hear yourself"),
     ("@effects/switch", "@effects", "Effects on or off"), ("@effects/mic", "@effects", "Microphone"), ("@effects/eq", "@effects", "Equalizer"), ("@effects/tone", "@effects", "Tone and level"),
+    ("@mixer/heard", "@mixer", "Playback"), ("@mixer/recorded", "@mixer", "Recording"),
 ];
 /// The lists that hold the order of the output and of the input sockets.
 pub fn is_sockets(list: &str) -> bool { list == SOCKETS || list == SOCKETS_IN }
@@ -69,26 +70,19 @@ impl Catalog {
         (c.speakers, c.equalizer) = (with("speakers"), with("eq"));
         let speakers = c.speakers.clone().unwrap_or_else(|| "@speakers".into());
         for (id, page, name) in BUILT_IN { c.blocks.insert(id.into(), Block { page: if page == "@speakers" { speakers.clone() } else { page.into() }, index: None, name: name.into(), own: vec![] }); }
-        // the hardware mixer has no page of its own: what plays goes with the speakers, what records with the recording
-        for (id, b) in c.blocks.iter_mut().filter(|b| b.1.page == "@mixer") {
-            let recording = panels.get("@mixer").and_then(|p| p.sections.get(b.index?)).and_then(|s| s.title.as_deref()) == Some("Recording");
-            b.page = if recording { "@record".into() } else { speakers.clone() };
-            b.name = format!("Hardware {}", b.name.to_lowercase());
-            let _ = id;
+        // the mixer page holds the inputs, heard and recorded; the chip's other switches are about the outputs, so they go with the speakers
+        for b in c.blocks.values_mut().filter(|b| b.page == crate::mixer::PAGE) {
+            let title = panels.get(crate::mixer::PAGE).and_then(|p| p.sections.get(b.index?)).and_then(|s| s.title.clone());
+            if title.as_deref() == Some("Options") { (b.page, b.name) = (speakers.clone(), "Hardware options".into()); }
         }
-        // the chip's sidetone goes from the hardware mixer to "Hear yourself", next to the headphones
-        let hear: Vec<String> = c.controls.iter().filter(|(k, i)| k.starts_with("@mixer/") && i.def.label.as_deref() == Some(HEAR_MIC)).map(|x| x.0.clone()).collect();
-        for k in &hear {
-            for b in c.blocks.values_mut() { b.own.retain(|x| x != k); }
-            let i = c.controls.get_mut(k).unwrap();
-            (i.name, i.def.label, i.def.description) = ("Hear yourself".into(), Some("Hear yourself".into()), Some(HEAR_ABOUT.into()));
-        }
-        c.blocks.get_mut("@speakers/hear").unwrap().own = hear;
+        // the microphone heard through the outputs stays with the other inputs under Playback: that is hearing yourself
         c
     }
     pub fn section<'a>(&'a self, panels: &'a IndexMap<String, PanelDef>, id: &str) -> Option<(&'a Block, &'a SectionDef)> {
         let b = self.blocks.get(id)?;
-        Some((b, panels.get(&b.page)?.sections.get(b.index?)?))
+        // the mixer's options sit on Speakers, but their controls are still on the mixer page
+        let from = if id.starts_with("@mixer/") { crate::mixer::PAGE } else { b.page.as_str() };
+        Some((b, panels.get(from)?.sections.get(b.index?)?))
     }
     fn of_page(&self, page: &str) -> Vec<String> {
         let speakers = self.speakers.clone().unwrap_or_else(|| "@speakers".into());
@@ -98,12 +92,21 @@ impl Catalog {
             // the setup first, the device's own blocks, then sockets, the chip's controls and the long profile list
             let o = ours("@speakers");
             [o[..3].to_vec(), theirs(false), o[3..4].to_vec(), theirs(true), o[4..].to_vec()].concat()
-        } else { [ours(page), theirs(false), theirs(true)].concat() };
+        } else if page == crate::mixer::PAGE {
+            // what you hear, then what you record (the input, the card's sources, the sockets), the device's own, then the apps
+            let chip = theirs(true);
+            let named = |n: &str| chip.iter().filter(|x| self.blocks.get(*x).is_some_and(|b| b.name == n)).cloned().collect::<Vec<_>>();
+            let (heard, recorded) = (named(crate::mixer::HEARD), named(crate::mixer::RECORDED));
+            let rest: Vec<String> = chip.iter().filter(|x| !heard.contains(x) && !recorded.contains(x)).cloned().collect();
+            let s = |x: &str| vec![x.to_string()];
+            // the card's own heard and recorded sources are drawn inside the two strip cards' blocks
+            let _ = (heard, recorded);
+            [s("@mixer/heard"), s("@record/talk"), s("@mixer/recorded"), s("@speakers/hear"), s("@record/sockets"), theirs(false), rest].concat() // "Hear yourself" only where the device has a sidetone of its own (Windows)
+        }
+        else { [ours(page), theirs(false), theirs(true)].concat() };
         v.into_iter().filter(|x| !(self.plain && x == "@sound/mode")).collect()
     }
 }
-/// What the hardware mixer calls the microphone played into the outputs.
-pub const HEAR_MIC: &str = "Hear your microphone";
 pub const HEAR_ABOUT: &str = "Your own voice in your headphones, straight from the device, so you don't talk too loud.";
 fn free<T>(m: &IndexMap<String, T>, id: String) -> String { if !m.contains_key(&id) { return id; } (2..).map(|n| format!("{id}~{n}")).find(|x| !m.contains_key(x)).unwrap() }
 
@@ -140,19 +143,24 @@ pub struct Edit {
     used: HashSet<String>,
     /// Typed into the search box of the Elements panel.
     search: String,
+    /// The Mixer's strips, as drawn this time: list → (id, name). They can be removed and put back like controls.
+    pub strips: HashMap<String, Vec<(String, String)>>,
 }
 
 /// Where something dragged out of the Elements panel comes from: a block, a control, a new socket or heading.
 const NEW_BLOCK: &str = "page/@elements";
 const NEW_CONTROL: &str = "block/@elements";
 const NEW_SOCKET: &str = "sockets-new";
-fn from_elements(list: &str) -> bool { list == NEW_BLOCK || list == NEW_CONTROL || list == NEW_SOCKET }
+const NEW_STRIP: &str = "strips-new";
+fn from_elements(list: &str) -> bool { list == NEW_BLOCK || list == NEW_CONTROL || list == NEW_SOCKET || list == NEW_STRIP }
+/// The lists of the Mixer's two rows of strips.
+fn is_strips(list: &str) -> bool { list == NEW_STRIP || list == "block/@mixer/heard" || list == "block/@mixer/recorded" }
 /// One thing in the Elements panel: its id, name, the list it is dragged from and its group.
 struct El { id: String, name: String, from: &'static str, group: String, icon: &'static str }
 
 /// 0 groups, 1 pages in the side panel, 2 blocks, 3 controls. Only things of one sort change places.
 /// Things only move within their own kind of list: sockets stay among sockets.
-fn sort(list: &str) -> u8 { if list == "side" { 0 } else if list.starts_with("side/") { 1 } else if list.starts_with("page/") { 2 } else if is_sockets(list) || list == NEW_SOCKET { 4 } else { 3 } }
+fn sort(list: &str) -> u8 { if is_strips(list) { 5 } else if list == "side" { 0 } else if list.starts_with("side/") { 1 } else if list.starts_with("page/") { 2 } else if is_sockets(list) || list == NEW_SOCKET { 4 } else { 3 } }
 /// The list that holds the order of a device's sockets ("socket:" and its name) and the headings over them ("heading:").
 pub const SOCKETS: &str = "sockets";
 /// What a heading is called until the user names it: the hardware's place, or "New heading" for one the user added.
@@ -177,7 +185,13 @@ impl App {
     }
     /// The arrangement that came with the profile.
     fn usual_layout(&self) -> Layout { self.profile().and_then(|p| p.resolve("layout.json")).and_then(|f| crate::profile::load_json(&f).ok()).unwrap_or_default() }
-    pub fn load_layout(&mut self) { self.layout = self.pref("layout").and_then(|t| serde_json::from_str(t).ok()).unwrap_or_else(|| self.usual_layout()); }
+    pub fn load_layout(&mut self) {
+        self.layout = self.pref("layout").and_then(|t| serde_json::from_str(t).ok()).unwrap_or_else(|| self.usual_layout());
+        // the Recording page is now part of the Mixer: its blocks go back to their usual places there
+        self.layout.lists.remove("page/@record");
+        // the Mixer's Apps block became its two strip cards
+        for l in self.layout.lists.values_mut() { l.order.retain(|x| x != "@mixer/apps"); }
+    }
     pub fn start_edit(&mut self) {
         // the app's own pages can't be arranged
         if matches!(self.page.as_str(), "@apps" | "@devices" | "@teach" | "@settings" | "@tools") { self.page = self.home(); }
@@ -205,8 +219,8 @@ impl App {
         let (ends, jacks) = (self.endpoints_of(d), self.jacks_of(d));
         let out = ends.iter().any(|e| e.dir == Dir::Out) || jacks.iter().any(|j| j.out) || self.set.follow;
         if self.catalog.speakers.is_none() && out { add("@speakers", if d.kind.worn() { "Headphones" } else { "Speakers" }, if d.kind == Kind::Headset { "Headphones" } else { "SurroundSound" }); }
-        let input = ends.iter().any(|e| e.dir == Dir::In) || jacks.iter().any(|j| !j.out) || self.can_record(d) || (self.set.follow && self.default_end(Dir::In).is_some()) || !self.hear_controls(d).is_empty();
-        if input { add("@record", "Recording", "Microphone"); }
+        // every device has one: at least the apps are on it
+        add(crate::mixer::PAGE, "Mixer", "TuneVertical");
         // next to the device's own equalizer only while it is doing something
         let ends = self.endpoints_of(d);
         if !ends.is_empty() && (self.catalog.equalizer.is_none() || ends.iter().any(|e| self.set.effects.get(&crate::effects::key(e)).is_some_and(|c| c.on))) { add("@effects", if self.catalog.equalizer.is_some() { "Computer's equalizer" } else { "Equalizer & effects" }, "Equalizer"); }
@@ -279,7 +293,9 @@ impl App {
             return;
         }
         ui.add_space(if first { 0.0 } else { 10.0 });
-        let mut items = vec![("@apps", "Apps", "Apps"), ("@devices", "My devices", "SpeakerMultiple"), ("@teach", "Teach a device", "SchoolOutline"), ("@settings", "Settings", "CogOutline")];
+        // with a device open, the apps are on its Mixer page
+        let mut items = if self.dev.as_ref().is_some_and(|d| !d.preview) { vec![] } else { vec![("@apps", "Apps", "Apps")] };
+        items.extend([("@devices", "My devices", "SpeakerMultiple"), ("@teach", "Teach a device", "SchoolOutline"), ("@settings", "Settings", "CogOutline")]);
         if self.set.advanced { items.push(("@tools", "Developer tools", "Radar")); }
         let here = items.iter().any(|i| i.0 == self.page);
         if self.fold_bar(ui, "This computer", self.set.fold_computer, here) { self.set.fold_computer = !self.set.fold_computer; self.save(); }
@@ -347,7 +363,7 @@ impl App {
 
     // ================================================================ pages
     /// Whether a block has something to show on this device right now.
-    fn block_shows(&mut self, id: &str) -> bool {
+    pub fn block_shows(&mut self, id: &str) -> bool {
         let Some(b) = self.catalog.blocks.get(id) else { return false };
         if b.index.is_some() { return self.with_ctx(|c| c.shows(id)); }
         let Some(d) = self.dev.clone().filter(|d| !d.preview) else { return false };
@@ -362,6 +378,7 @@ impl App {
             // while editing an empty one shows, so sockets can be added to it
             "@speakers/sockets" => self.jacks_of(&d).iter().any(|j| j.out) || (self.edit.on && has(Dir::Out)), "@record/sockets" => self.jacks_of(&d).iter().any(|j| !j.out) || (self.edit.on && (has(Dir::In) || self.can_record(&d))),
             "@speakers/hear" => !b.own.is_empty() || !self.hear_controls(&d).is_empty(),
+            "@mixer/heard" | "@mixer/recorded" => true,
             "@effects/mic" => self.fx == Support::Yes && self.fx_now().is_some_and(|x| x.0.dir == Dir::In),
             _ => self.fx == Support::Yes && (has(Dir::Out) || has(Dir::In)),
         }
@@ -411,7 +428,7 @@ impl App {
         let ours = self.catalog.blocks.get(id).is_some_and(|b| b.index.is_none());
         match id {
             "@sound/default" => self.default_choice(ui, Dir::Out), "@record/talk" => self.default_choice(ui, Dir::In), "@sound/out" => self.ends(ui, Dir::Out), "@sound/in" => self.ends(ui, Dir::In), "@sound/mode" => self.mode(ui), "@sound/windows" => self.windows_sound(ui),
-            "@speakers/setup" => self.speaker_setup(ui), "@speakers/sockets" => self.sockets(ui, true), "@record/sockets" => self.sockets(ui, false), "@speakers/hear" => self.hear(ui),
+            "@speakers/setup" => self.speaker_setup(ui), "@speakers/sockets" => self.sockets(ui, true), "@record/sockets" => self.sockets(ui, false), "@speakers/hear" => self.hear(ui), "@mixer/heard" | "@mixer/recorded" => self.mix_strips(ui, id),
             "@effects/switch" | "@effects/mic" | "@effects/eq" | "@effects/tone" => self.fx_block(ui, id),
             _ => { let spots = self.with_ctx(|c| { c.block(ui, id); std::mem::take(&mut c.spots) }); self.drawn = spots; }
         }
@@ -451,7 +468,7 @@ impl App {
         ui.add_space(60.0);
     }
     fn page_name(&self, page: &str) -> String {
-        let usual = match page { "@record" => "Recording", "@speakers" => "Speakers", "@effects" => "Equalizer & effects", x => self.panels.get(x).map_or(x, |d| &d.title) };
+        let usual = match page { "@record" => "Recording", "@mixer" => "Mixer", "@speakers" => "Speakers", "@effects" => "Equalizer & effects", x => self.panels.get(x).map_or(x, |d| &d.title) };
         self.called(page, usual)
     }
 
@@ -489,11 +506,19 @@ impl App {
             let drawn = ui.scope(|ui| { ui.disable(); ui.set_opacity(0.8); self.block(ui, id); }).response.rect;
             if !theirs && self.styles(id).1 { self.grip(ui, id, drawn); }
             let key = format!("block/{id}");
-            self.edit.own.insert(key.clone(), own.clone());
+            let mut own = own.clone();
+            if let Some(s) = self.edit.strips.get(&key) { own.extend(s.iter().map(|x| x.0.clone())); }
+            self.edit.own.insert(key.clone(), own);
             let spots = std::mem::take(&mut self.drawn);
             if spots.is_empty() { self.spot(&key, "", if theirs { drawn } else { drawn.with_min_y(drawn.bottom() - 12.0) }, false); }
             let sockets = if id == "@record/sockets" { SOCKETS_IN } else { SOCKETS };
-            for (c, r) in spots { let list = if c.starts_with("socket:") || c.starts_with("heading:") { sockets.to_string() } else { key.clone() }; self.handle(ui, &list, &c, r.expand2(vec2(0.0, 2.0))); }
+            for (c, r) in spots {
+                // a control of a block drawn inside this one (the card's own mixer, in a row of strips) stays in its own block's list
+                let inner = c.rsplit_once('/').map(|x| x.0.to_string()).filter(|b| b != id && self.catalog.blocks.contains_key(b)).map(|b| format!("block/{b}"));
+                let list = if c.starts_with("socket:") || c.starts_with("heading:") { sockets.to_string() } else { inner.unwrap_or_else(|| key.clone()) };
+                if !self.edit.own.contains_key(&list) { let o = self.own_list(&list); self.edit.own.insert(list.clone(), o); }
+                self.handle(ui, &list, &c, r.expand2(vec2(0.0, 2.0)));
+            }
             if id == "@speakers/sockets" || id == "@record/sockets" {
                 // an empty list still takes sockets and headings dragged in
                 if !self.edit.spots.iter().any(|s| s.list == sockets) { self.spot(sockets, "", drawn, false); }
@@ -510,7 +535,8 @@ impl App {
     /// Move, rename and remove one control inside a block.
     fn handle(&mut self, ui: &mut Ui, list: &str, id: &str, r: Rect) {
         let p = self.pal.clone();
-        let usual = self.catalog.controls.get(id).map_or_else(|| id.strip_prefix("socket:").or(id.strip_prefix("heading:").map(heading_usual)).unwrap_or_default().to_string(), |c| c.name.clone());
+        let strip = self.edit.strips.values().flatten().find(|x| x.0 == id).map(|x| x.1.clone());
+        let usual = if let Some(s) = strip { s } else { self.catalog.controls.get(id).map_or_else(|| id.strip_prefix("socket:").or(id.strip_prefix("heading:").map(heading_usual)).unwrap_or_default().to_string(), |c| c.name.clone()) };
         let name = self.called(id, &usual);
         let socket = id.starts_with("socket:");
         let across = socket || (!is_sockets(list) && r.width() < 240.0);
@@ -772,6 +798,8 @@ impl App {
                 used.insert(b);
             }
         }
+        // the card's own mixer blocks, drawn inside the Mixer's rows of strips
+        for (b, x) in &self.catalog.blocks { if b.starts_with("@mixer/") && x.index.is_some() { used.extend(self.layout.view(&format!("block/{b}"), &x.own)); } }
         used
     }
     /// A control goes where it is put, out of every block that still holds it, so it is never there twice.
@@ -809,16 +837,25 @@ impl App {
         let speakers = self.catalog.speakers.clone().unwrap_or_else(|| "@speakers".into());
         let shown: HashMap<String, String> = self.side().0.into_iter().flat_map(|g| g.items).map(|i| (i.0, i.1)).collect();
         let mut v = vec![];
-        let blocks: Vec<(String, String, String)> = self.catalog.blocks.iter().filter(|b| !used.contains(b.0)).map(|(id, b)| (id.clone(), b.name.clone(), b.page.clone())).collect();
+        let inside = |id: &str, b: &Block| id.starts_with("@mixer/") && b.index.is_some() && (b.name == crate::mixer::HEARD || b.name == crate::mixer::RECORDED);
+        let blocks: Vec<(String, String, String)> = self.catalog.blocks.iter().filter(|b| !used.contains(b.0) && !inside(b.0, b.1)).map(|(id, b)| (id.clone(), b.name.clone(), b.page.clone())).collect();
         for (id, name, page) in blocks {
             if !self.block_shows(&id) { continue; }
-            let (group, icon) = if id.starts_with("@mixer/") { ("Hardware mixer".to_string(), "TuneVertical") }
-                else if page == speakers { ("Speakers".into(), "Speaker") } else if page == "@record" { ("Recording".into(), "Microphone") } else if page == "@effects" { ("Equalizer & effects".into(), "Equalizer") }
+            let (group, icon) = if id.starts_with("@mixer/") { ("Mixer".to_string(), "TuneVertical") }
+                else if page == speakers { ("Speakers".into(), "Speaker") } else if page == crate::mixer::PAGE { ("Mixer".into(), "TuneVertical") } else if page == "@effects" { ("Equalizer & effects".into(), "Equalizer") }
                 else { (shown.get(&page).cloned().unwrap_or_else(|| self.page_name(&page)), "ViewDashboardOutline") };
             v.push(El { name: self.called(&id, &name), id, from: NEW_BLOCK, group, icon });
         }
         let controls: Vec<(String, String, String)> = self.catalog.controls.iter().filter(|c| !used.contains(c.0) && self.hub_has(&c.1.def)).map(|(id, c)| (id.clone(), c.name.clone(), c.page.clone())).collect();
         for (id, name, page) in controls { v.push(El { name: self.called(&id, &name), id, from: NEW_CONTROL, group: format!("Controls · {page}"), icon: "Tune" }); }
+        // the Mixer's strips that were taken off, while they are there to put back
+        for (list, all) in &self.edit.strips {
+            let off = self.layout.lists.get(list).map_or(vec![], |l| l.off.clone());
+            let row = if list.ends_with("recorded") { crate::mixer::RECORDED } else { crate::mixer::HEARD };
+            for (id, name) in all.iter().filter(|x| off.contains(&x.0)) {
+                v.push(El { name: self.called(id, name), id: id.clone(), from: NEW_STRIP, group: format!("Mixer · {row}"), icon: "TuneVertical" });
+            }
+        }
         // new sockets and headings: always there, as many as you like
         v.push(El { id: "heading:new".into(), name: "Heading".into(), from: NEW_SOCKET, group: "Sockets".into(), icon: "FormatTitle" });
         for (i, (name, _, out, kind, _)) in crate::ui::setup::COMMON.iter().enumerate() {
@@ -839,7 +876,7 @@ impl App {
         let q = self.edit.search.trim().to_lowercase();
         let all: Vec<El> = self.elements_list().into_iter().filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q) || e.group.to_lowercase().contains(&q)).collect();
         // the usual order of the pages first, then the device's own, the chip's, its controls and the sockets
-        let rank = |g: &str| match g { "Speakers" => 0, "Recording" => 1, "Equalizer & effects" => 2, "Hardware mixer" => 4, "Sockets" => 6, x if x.starts_with("Controls") => 5, _ => 3 };
+        let rank = |g: &str| match g { "Speakers" => 0, "Recording" => 1, "Equalizer & effects" => 2, "Mixer" => 4, "Sockets" => 6, x if x.starts_with("Controls") => 5, _ => 3 };
         let mut groups: Vec<String> = all.iter().map(|e| e.group.clone()).collect();
         groups.dedup();
         groups.sort_by_key(|g| rank(g));
@@ -888,7 +925,12 @@ impl App {
                     None => self.toast("This page has no block for controls. Drag the control into a block instead.", false),
                 }
             }
-            _ => { let list = if page == "@record" { SOCKETS_IN } else { SOCKETS }; self.new_socket(&e.id, list, &At::End); }
+            NEW_STRIP => {
+                let Some(list) = self.edit.strips.iter().find(|x| x.1.iter().any(|s| s.0 == e.id)).map(|x| x.0.clone()) else { return };
+                let own = self.edit.own.get(&list).cloned().unwrap_or_default();
+                self.arrange(|l| l.put(&list, &own, &e.id, &At::End));
+            }
+            _ => { let list = if page == crate::mixer::PAGE { SOCKETS_IN } else { SOCKETS }; self.new_socket(&e.id, list, &At::End); }
         }
     }
 

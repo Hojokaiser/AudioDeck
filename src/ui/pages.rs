@@ -11,6 +11,9 @@ use crate::profile::Profile;
 #[cfg(target_os = "linux")] use crate::session::Status;
 use crate::speakers::{self, Socket};
 use crate::system::meter::Source;
+/// The Mixer's headings inside a row: the device's inputs, then the apps.
+pub const HARDWARE: &str = "Hardware";
+pub const APPS: &str = "Apps";
 use crate::system::{self, Action, Card, Dir, DriverControl, DriverKind, Endpoint};
 use eframe::egui::*;
 use std::collections::HashMap;
@@ -18,6 +21,8 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct PageState {
     fx: HashMap<String, String>,
+    /// Per device and direction: the app whose own equalizer is shown, instead of the one for all sound.
+    fx_app: HashMap<String, String>,
     preset_name: String,
     /// The output whose main volume sits with the speaker levels on this page, so Output leaves it out.
     pub master_with_speakers: Option<String>,
@@ -184,15 +189,6 @@ impl App {
         }
         self.blocks(ui, "@speakers");
     }
-    /// What goes in: the input, its sockets, hearing yourself and the chip's recording controls.
-    pub fn record_page(&mut self, ui: &mut Ui) {
-        let p = self.pal.clone();
-        let Some(d) = self.dev.clone() else { return };
-        title(ui, &p, &self.called("@record", "Recording"), &d.title);
-        ui.add_space(14.0);
-        self.blocks(ui, "@record");
-    }
-
     /// The speaker picture, for every card: pick a layout, then test and level each speaker.
     pub fn speaker_setup(&mut self, ui: &mut Ui) {
         let p = self.pal.clone();
@@ -590,12 +586,67 @@ impl App {
         if self.endpoints_of(&d).is_empty() { w::card(ui, &p, |ui| w::para(ui, &p, "This device isn't in use right now.")); return; }
         self.blocks(ui, "@effects");
     }
+    /// Listen or Recording, which output or input, and all sound or one app (Linux).
+    fn fx_picker(&mut self, ui: &mut Ui, d: &Device, list: &[Endpoint], e: &Endpoint) {
+        let p = self.pal.clone();
+        let dir = e.dir;
+        let mine: Vec<&Endpoint> = list.iter().filter(|x| x.dir == dir).collect();
+        let pick = self.pages.fx.get(&d.key).cloned();
+        let now = mine.iter().find(|x| Some(&x.id) == pick.as_ref()).or(mine.iter().find(|x| x.default)).or(mine.first()).map(|x| x.id.clone()).unwrap_or_default();
+        let dirs: Vec<Dir> = [Dir::Out, Dir::In].into_iter().filter(|x| list.iter().any(|e| e.dir == *x)).collect();
+        if dirs.len() > 1 {
+            let segs = [Seg { label: "Listen", icon: Some("Speaker"), on: dir == Dir::Out }, Seg { label: "Recording", icon: Some("Microphone"), on: dir == Dir::In }];
+            let width = w::segmented_width(ui, &segs);
+            if let Some(i) = w::segmented(ui, &p, width, &segs) {
+                let to = dirs[i.min(dirs.len() - 1)];
+                if let Some(x) = list.iter().find(|x| x.dir == to && x.default).or(list.iter().find(|x| x.dir == to)) { self.pages.fx.insert(d.key.clone(), x.id.clone()); }
+            }
+            ui.add_space(10.0);
+        }
+        // the apps that play (or record) now, and those that have an equalizer of their own
+        let mut apps: Vec<String> = if cfg!(target_os = "linux") { self.st.apps.iter().filter(|a| a.dir == dir).map(|a| a.name.clone()).collect() } else { vec![] };
+        let prefix = effects::app_key(dir, "");
+        if cfg!(target_os = "linux") { apps.extend(self.set.effects.keys().filter_map(|k| k.strip_prefix(&prefix)).map(String::from)); }
+        apps.sort_by_key(|x| x.to_lowercase());
+        apps.dedup();
+        if mine.len() < 2 && apps.is_empty() { return; }
+        ui.horizontal_wrapped(|ui| {
+            if mine.len() > 1 {
+                w::label(ui, if dir == Dir::Out { "Output" } else { "Input" }, body(13.0), p.text2);
+                let names: Vec<_> = mine.iter().map(|x| (x.name.clone(), true)).collect();
+                let cur = mine.iter().find(|x| x.id == now).map_or(String::new(), |x| x.name.clone());
+                if let Some(i) = w::dropdown(ui, ("fx-to", dir == Dir::Out), 320.0, &cur, &names) { self.pages.fx.insert(d.key.clone(), mine[i].id.clone()); }
+                ui.add_space(16.0);
+            }
+            if !apps.is_empty() {
+                let slot = format!("{}|{:?}", d.key, dir);
+                w::label(ui, "Equalizer for", body(13.0), p.text2);
+                let all = if dir == Dir::Out { "All sound" } else { "Everything recorded" };
+                let mut names = vec![(all.to_string(), true)];
+                names.extend(apps.iter().map(|a| (if self.set.effects.get(&effects::app_key(dir, a)).is_some_and(|c| c.on) { format!("{a} · own equalizer on") } else { a.clone() }, true)));
+                let cur = self.pages.fx_app.get(&slot).cloned().unwrap_or_else(|| all.to_string());
+                if let Some(i) = w::dropdown(ui, ("fx-app", dir == Dir::Out), 280.0, &cur, &names) {
+                    if i == 0 { self.pages.fx_app.remove(&slot); } else { self.pages.fx_app.insert(slot, apps[i - 1].clone()); }
+                }
+            }
+        });
+        if !effects::is_app(e) { ui.add_space(10.0); return; }
+        ui.add_space(6.0);
+        w::caption(ui, &p, if dir == Dir::Out { "Only this app's sound, on its way to where sound plays by default. The equalizer for all sound still comes after it." } else { "Only what this app records, after the equalizer for everything recorded." });
+        ui.add_space(10.0);
+    }
     /// The output or input whose effects are shown, and its effects.
     pub fn fx_now(&self) -> Option<(Endpoint, String, Chain)> {
         let d = self.dev.as_ref()?;
         let list = self.endpoints_of(d);
         let pick = self.pages.fx.get(&d.key);
         let e = list.iter().find(|e| Some(&e.id) == pick).or(list.iter().find(|e| e.default)).or(list.first())?.clone();
+        // one app's own equalizer, if one is picked
+        if let Some(app) = self.pages.fx_app.get(&format!("{}|{:?}", d.key, e.dir)).filter(|_| cfg!(target_os = "linux")) {
+            let key = effects::app_key(e.dir, app);
+            let c = self.set.effects.get(&key).cloned().unwrap_or_default();
+            return Some((effects::app_endpoint(&key)?, key, c));
+        }
         let key = effects::key(&e);
         let c = self.set.effects.get(&key).cloned().unwrap_or_default();
         Some((e, key, c))
@@ -609,14 +660,7 @@ impl App {
         match id {
             "@effects/switch" => {
                 if !self.edit.on { ui.add_space(8.0); }
-                if list.len() > 1 {
-                    let names: Vec<_> = list.iter().map(|e| if e.dir == Dir::In { format!("Microphone: {}", e.name) } else { e.name.clone() }).collect();
-                    let segs: Vec<_> = list.iter().zip(&names).map(|(x, n)| Seg { label: n, icon: Some(if x.dir == Dir::In { "Microphone" } else { "Speaker" }), on: x.id == e.id }).collect();
-                    let width = w::segmented_width(ui, &segs);
-                    let hit = if width < ui.available_width() { w::segmented(ui, &p, width, &segs) } else { let n: Vec<_> = names.iter().map(|n| (n.clone(), true)).collect(); w::dropdown(ui, "fx", 420.0, &names[list.iter().position(|x| x.id == e.id).unwrap()], &n) };
-                    if let Some(i) = hit { self.pages.fx.insert(d.key.clone(), list[i].id.clone()); }
-                    ui.add_space(10.0);
-                }
+                self.fx_picker(ui, &d, &list, &e);
                 w::hero(ui, &p, |ui| w::row(ui, &p, Some("Equalizer"), if c.on { "Effects are on" } else { "Effects are off" }, Some(if cfg!(windows) { "They stay on when AudioDeck is closed." } else { "They stay on when AudioDeck is closed, and after a restart." }), 50.0, |ui| w::switch(ui, &p, &mut c.on, "Effects")));
             }
             _ => {
@@ -734,16 +778,168 @@ impl App {
     }
 
     // ================================================================ Apps
+    /// Only when no device is open; otherwise the apps are on the device's Mixer page.
     pub fn apps_page(&mut self, ui: &mut Ui) {
         let p = self.pal.clone();
-        title(ui, &p, "Apps", "How loud each app is, and where it plays. Where sound goes unless an app picks something else is on Volume & setup.");
+        title(ui, &p, "Apps", "How loud each app is, and where it plays.");
+        self.app_list(ui, true);
+    }
+    /// The card's inputs, heard and recorded, then every app that plays or records.
+    pub fn mixer_page(&mut self, ui: &mut Ui) {
+        let p = self.pal.clone();
+        let Some(d) = self.dev.clone() else { return };
+        title(ui, &p, &self.called(crate::mixer::PAGE, "Mixer"), &self.panels.get(crate::mixer::PAGE).and_then(|x| x.subtitle.clone()).unwrap_or_else(|| format!("{}: what is heard and recorded, and every app that plays.", d.title)));
+        ui.add_space(14.0);
+        self.blocks(ui, crate::mixer::PAGE);
+    }
+    /// The Mixer, like the device's own: Playback and Recording, each a row of strips with its own level and On.
+    /// Playback: the main volume first, then each input as the device plays it through, then every app.
+    /// Recording: the recording level first, then each input as the device records it, then every app (into the
+    /// "AudioDeck mix" input) and the apps that record. Heard and recorded are set apart, for inputs and apps alike.
+    pub fn mix_strips(&mut self, ui: &mut Ui, id: &str) {
+        let p = self.pal.clone();
+        let Some(d) = self.dev.clone() else { return };
+        let play = id == "@mixer/heard";
+        let title = if play { crate::mixer::HEARD } else { crate::mixer::RECORDED };
+        self.head(ui, id, title, None);
+        enum It { Master(Endpoint), Listen(Endpoint), Waiting(crate::profile::Waiting), App(system::App), Recorder(system::App) }
+        let linux = cfg!(target_os = "linux");
+        let ends = self.endpoints_of(&d);
+        let ins: Vec<Endpoint> = ends.iter().filter(|e| e.dir == Dir::In).cloned().collect();
+        let apps = self.st.apps.clone();
+        let named: Vec<String> = self.catalog.blocks.iter().filter(|(k, b)| k.starts_with("@mixer/") && k.as_str() != id && b.name == title).map(|x| x.0.clone()).collect();
+        let named: Vec<String> = named.into_iter().filter(|k| self.block_shows(k)).collect();
+        let mut items: Vec<It> = vec![];
+        if play {
+            items.extend(ends.iter().filter(|e| e.dir == Dir::Out).cloned().map(It::Master));
+            // a device without its own mixer: the computer plays its input through
+            if linux && named.is_empty() { items.extend(ins.iter().cloned().map(It::Listen)); }
+            // the device's own inputs that Linux's driver doesn't offer yet: there, greyed out, until an update brings them
+            if linux { items.extend(d.profile.iter().flat_map(|x| x.waiting.iter()).filter(|x| !self.hub.defs.contains_key(&format!("{}{}", crate::mixer::PREFIX, x.control))).cloned().map(It::Waiting)); }
+            items.extend(apps.iter().filter(|a| a.dir == Dir::Out).cloned().map(It::App));
+        } else {
+            items.extend(ins.iter().cloned().map(It::Master));
+            if linux { items.extend(apps.iter().filter(|a| a.dir == Dir::Out && !a.node.is_empty()).cloned().map(It::App)); }
+            items.extend(apps.iter().filter(|a| a.dir == Dir::In).cloned().map(It::Recorder));
+        }
+        // each strip has a name that lasts, for the user's order and the ones they took off
+        let sid = |it: &It| match it {
+            It::Master(e) => format!("strip:level:{}", e.id), It::Listen(e) => format!("strip:listen:{}", e.id), It::Waiting(x) => format!("strip:waiting:{}", x.control),
+            It::App(a) if play => format!("strip:app:{}", a.name), It::App(a) => format!("strip:rec:{}", a.name), It::Recorder(a) => format!("strip:recorder:{}", a.name),
+        };
+        let key = format!("block/{id}");
+        let ids: Vec<String> = items.iter().map(sid).collect();
+        let order = self.layout.view(&key, &ids);
+        let items: Vec<(String, It)> = items.into_iter().zip(ids).map(|(it, s)| (s, it)).collect();
+        let to: Vec<Endpoint> = self.st.endpoints.iter().filter(|e| e.dir == Dir::Out).cloned().collect();
+        let worn = d.kind.worn();
+        let mut strips: Vec<w::Extra> = vec![];
+        let mut names: Vec<(String, String)> = vec![];
+        for (s, it) in &items {
+            let mut x = match it {
+                It::Master(e) => {
+                    let v = e.volume() as f64 * 100.0;
+                    let out = e.dir == Dir::Out;
+                    let label = match (out, ends.iter().filter(|x| x.dir == e.dir).count() > 1) { (_, true) => e.name.clone(), (true, _) => if worn { "Headphones".into() } else { "Speakers".into() }, (false, _) => "Recording level".into() };
+                    let choice = (!out && e.ports.len() > 1).then(|| (e.ports.iter().find(|x| x.id == e.port).map_or(String::new(), |x| x.name.clone()), e.ports.iter().map(|x| (x.name.clone(), x.available)).collect()));
+                    w::Extra { id: e.id.clone(), icon: if out { volume_icon(e.volume(), e.muted) } else if e.muted { "MicrophoneOff" } else { "Microphone" }, label, hint: None, on: !e.muted, enabled: true,
+                        max: if v > 100.5 { 150.0 } else { self.top() }, value: v, level: self.loudness(e, None), decibels: linux, button: (if e.muted { "Muted" } else { "On" }.into(), !e.muted), choice, first: true, group: "" }
+                }
+                It::Listen(e) => {
+                    let (on, level) = self.set.listen.get(&e.id).copied().unwrap_or((false, 1.0));
+                    w::Extra { id: format!("listen {}", e.id), icon: "Microphone", label: if ins.len() > 1 { e.name.clone() } else { "Microphone".into() }, hint: Some("Played through the speakers".into()), on, enabled: true,
+                        max: 150.0, value: level as f64 * 100.0, level: self.loudness(e, None), decibels: false, button: (if on { "On" } else { "Off" }.into(), on), choice: None, first: false, group: HARDWARE }
+                }
+                It::Waiting(x) => w::Extra { id: format!("waiting {}", x.control), icon: ["Microphone", "Import", "Bluetooth", "Toslink", "Usb", "Disc"].into_iter().find(|i| *i == x.icon).unwrap_or("Import"), label: x.name.clone(), hint: Some(x.why.clone()), on: false, enabled: false,
+                    max: 100.0, value: 0.0, level: None, decibels: false, button: ("Linux update".into(), false), choice: None, first: false, group: HARDWARE },
+                It::App(a) if play => {
+                    let v = a.volume as f64 * 100.0;
+                    let choice = (a.movable && to.len() > 1).then(|| (to.iter().find(|e| e.id == a.endpoint).map_or("Default device".to_string(), |e| e.name.clone()), to.iter().map(|e| (e.name.clone(), true)).collect()));
+                    w::Extra { id: format!("app {}", a.id), icon: volume_icon(a.volume, a.muted), label: a.name.clone(), hint: None, on: !a.muted, enabled: true, max: if v > 100.5 { 150.0 } else { 100.0 }, value: v,
+                        level: self.app_loudness(a), decibels: linux, button: (if a.muted { "Muted" } else { "On" }.into(), !a.muted), choice, first: false, group: APPS }
+                }
+                It::App(a) => {
+                    let on = self.set.rec_apps.contains(&a.name);
+                    w::Extra { id: format!("rec {}", a.id), icon: "Apps", label: a.name.clone(), hint: Some("Recorded into the AudioDeck mix input, at the app's own volume".into()), on, enabled: false, max: 150.0f64.max(a.volume as f64 * 100.0), value: a.volume as f64 * 100.0,
+                        level: self.app_loudness(a), decibels: linux, button: (if on { "On" } else { "Off" }.into(), on), choice: None, first: false, group: APPS }
+                }
+                It::Recorder(a) => {
+                    let v = a.volume as f64 * 100.0;
+                    w::Extra { id: format!("recorder {}", a.id), icon: if a.muted { "MicrophoneOff" } else { "Microphone" }, label: format!("{} records", a.name), hint: Some("How loud this app hears its microphone".into()), on: !a.muted, enabled: true,
+                        max: if v > 100.5 { 150.0 } else { 100.0 }, value: v, level: self.app_loudness(a), decibels: linux, button: (if a.muted { "Muted" } else { "On" }.into(), !a.muted), choice: None, first: false, group: APPS }
+                }
+            };
+            names.push((s.clone(), x.label.clone()));
+            x.label = self.called(s, &x.label);
+            x.id = s.clone();
+            strips.push(x);
+        }
+        // all of them, also those taken off, so Edit's Elements can offer them back
+        if self.edit.on { self.edit.strips.insert(key.clone(), names); }
+        // then only those shown, in the user's order
+        let mut both: Vec<((String, It), w::Extra)> = items.into_iter().zip(strips).filter(|((s, _), _)| order.contains(s)).collect();
+        both.sort_by_key(|((s, _), _)| order.iter().position(|x| x == s));
+        let (items, mut strips): (Vec<(String, It)>, Vec<w::Extra>) = both.into_iter().unzip();
+        // one row: the main level, the device's own inputs, then the computer's
+        let mut hits: Vec<w::ExtraHit> = vec![];
+        let mut done = false;
+        for k in &named {
+            let give = if done { vec![] } else { std::mem::take(&mut strips) };
+            let (spots, out, drawn) = self.with_ctx(|c| { c.extra = give; c.block(ui, k); (std::mem::take(&mut c.spots), std::mem::take(&mut c.extra_out), c.extra_drawn) });
+            self.drawn.extend(spots);
+            if drawn && !done { hits = out; done = true; } else if !done { strips = self.with_ctx(|c| std::mem::take(&mut c.extra)); }
+            ui.add_space(10.0);
+        }
+        if !done {
+            if strips.is_empty() { w::card(ui, &p, |ui| w::caption(ui, &p, if play { "Nothing is playing right now." } else { "Nothing to record from right now." })); return; }
+            hits = vec![w::ExtraHit::default(); strips.len()];
+            let mut rects = vec![Rect::NOTHING; strips.len()];
+            let tags: Vec<&str> = strips.iter().map(|s| s.group).collect();
+            w::card(ui, &p, |ui| w::mixed_tagged(ui, &p, &vec![(p.clone(), 1); strips.len()], &tags, |ui, i| rects[i] = ui.scope(|ui| hits[i] = w::extra(ui, &p, &strips[i])).response.rect));
+            if self.edit.on { self.drawn.extend(strips.iter().map(|s| s.id.clone()).zip(rects)); }
+        }
+        for ((_, it), h) in items.iter().zip(hits) {
+            match it {
+                It::Master(e) => {
+                    if let Some(v) = h.value { self.system.run(Action::Volume { endpoint: e.id.clone(), dir: e.dir, channels: e.scaled(v as f32 / 100.0) }); }
+                    if h.clicked { self.system.run(Action::Mute { endpoint: e.id.clone(), dir: e.dir, on: !e.muted }); }
+                    if let Some(n) = h.pick { self.system.run(Action::Port { endpoint: e.id.clone(), dir: e.dir, port: e.ports[n].id.clone() }); }
+                }
+                It::Listen(e) => if h.value.is_some() || h.clicked {
+                    let (on, level) = self.set.listen.get(&e.id).copied().unwrap_or((false, 1.0));
+                    self.set.listen.insert(e.id.clone(), (on != h.clicked, h.value.map_or(level, |v| v as f32 / 100.0)));
+                    self.save();
+                },
+                It::Waiting(_) => {}
+                It::App(a) if play => {
+                    if let Some(v) = h.value { self.system.run(Action::AppVolume { app: a.id.clone(), dir: Dir::Out, volume: v as f32 / 100.0 }); }
+                    if h.clicked { self.system.run(Action::AppMute { app: a.id.clone(), dir: Dir::Out, on: !a.muted }); }
+                    if let Some(n) = h.pick { self.system.run(Action::AppMove { app: a.id.clone(), dir: Dir::Out, endpoint: to[n].id.clone() }); }
+                }
+                It::App(a) => if h.clicked {
+                    if !self.set.rec_apps.remove(&a.name) { self.set.rec_apps.insert(a.name.clone()); }
+                    self.save();
+                },
+                It::Recorder(a) => {
+                    if let Some(v) = h.value { self.system.run(Action::AppVolume { app: a.id.clone(), dir: Dir::In, volume: v as f32 / 100.0 }); }
+                    if h.clicked { self.system.run(Action::AppMute { app: a.id.clone(), dir: Dir::In, on: !a.muted }); }
+                }
+            }
+        }
+        if !play && linux && !self.set.rec_apps.is_empty() {
+            ui.add_space(6.0);
+            w::caption(ui, &p, "Apps switched on here go into the \"AudioDeck mix\" input, while still playing where they play. Pick AudioDeck mix as the microphone in the app that records.");
+        }
+    }
+    /// Every app as a strip, those that play and those that record. `titled`: each direction under its own heading.
+    fn app_list(&mut self, ui: &mut Ui, titled: bool) {
+        let p = self.pal.clone();
         if let Some(e) = self.st.error.clone() { ui.add_space(12.0); w::card(ui, &p, |ui| w::label(ui, &e, body(13.0), p.bad)); return; }
         let ends = self.st.endpoints.clone();
         let apps = self.st.apps.clone();
-        for (dir, t, none) in [(Dir::Out, "Playing sound", "No app is playing sound right now. Start some music or a video and it appears here."), (Dir::In, "Using a microphone", "")] {
+        for (dir, t, none) in [(Dir::Out, "What you hear", "No app is playing sound right now. Start some music or a video and it appears here."), (Dir::In, "What you record", "No app is recording right now.")] {
             let list: Vec<_> = apps.iter().filter(|a| a.dir == dir).collect();
-            if list.is_empty() && none.is_empty() { continue; }
-            w::section(ui, &p, t, None);
+            if titled { w::section(ui, &p, t, None); } else { if dir == Dir::In { ui.add_space(12.0); } w::caption(ui, &p, t); ui.add_space(4.0); }
             if list.is_empty() { w::card(ui, &p, |ui| w::caption(ui, &p, none)); continue; }
             let to: Vec<_> = ends.iter().filter(|e| e.dir == dir).collect();
             let names: Vec<_> = to.iter().map(|e| (e.name.clone(), true)).collect();
@@ -1026,7 +1222,7 @@ impl App {
         });
         #[cfg(target_os = "linux")]
         if let Some(c) = self.dev.as_ref().and_then(|d| d.alsa_card) {
-            w::section(ui, &p, "What the driver calls things", Some("The same switches and volumes as on the Hardware mixer page, with the names Linux uses: kind, name, and what it is set to now. A profile needs these exact names."));
+            w::section(ui, &p, "What the driver calls things", Some("The same switches and volumes as on the Mixer page and under Speakers, with the names Linux uses: kind, name, and what it is set to now. A profile needs these exact names."));
             w::card(ui, &p, |ui| {
                 let mut names: Vec<_> = self.hub.defs.iter().filter(|(k, _)| k.starts_with(crate::mixer::PREFIX)).map(|(k, v)| format!("{:8} {:42} {}", match v.kind.as_str() { "bool" => "switch", "enum" => "choice", _ => "level" }, k.trim_start_matches(crate::mixer::PREFIX), self.hub.get(k).map(|x| x.text()).unwrap_or_default())).collect();
                 names.insert(0, format!("Sound card number {c}"));

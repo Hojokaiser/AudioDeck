@@ -476,7 +476,11 @@ pub fn strips(ui: &mut Ui, p: &Palette, count: usize, draw: impl FnMut(&mut Ui, 
 fn unit_width((p, n): &(Palette, usize)) -> Option<f32> { strip_width(p).map(|w| if *n > 1 { w * *n as f32 + 2.0 * UNIT } else { w }) }
 const UNIT: f32 = 6.0;
 /// The same for things that don't all look alike: a palette and the number of levels of each.
-pub fn mixed(ui: &mut Ui, p: &Palette, each: &[(Palette, usize)], mut draw: impl FnMut(&mut Ui, usize)) {
+pub fn mixed(ui: &mut Ui, p: &Palette, each: &[(Palette, usize)], draw: impl FnMut(&mut Ui, usize)) { mixed_tagged(ui, p, each, &[], draw) }
+/// The same, with a small heading over the first of each group: `tags[i]` names the group of thing `i`.
+pub fn mixed_tagged(ui: &mut Ui, p: &Palette, each: &[(Palette, usize)], tags: &[&str], mut draw: impl FnMut(&mut Ui, usize)) {
+    let starts = |i: usize| -> Option<&str> { let t = *tags.get(i)?; (!t.is_empty() && (i == 0 || tags.get(i - 1) != Some(&t))).then_some(t) };
+    let tagged = tags.iter().any(|t| !t.is_empty());
     let room = ui.available_width() + 0.5;
     let mut rows: Vec<Vec<usize>> = vec![];
     let mut left = 0.0;
@@ -487,13 +491,30 @@ pub fn mixed(ui: &mut Ui, p: &Palette, each: &[(Palette, usize)], mut draw: impl
     }
     for (n, row) in rows.iter().enumerate() {
         if n > 0 { separator(ui, p); }
-        if let [i] = row[..] && unit_width(&each[i]).is_none() { ui.push_id(i, |ui| draw(ui, i)); continue; }
+        if let [i] = row[..] && unit_width(&each[i]).is_none() {
+            if let Some(t) = starts(i) { if i > 0 { ui.add_space(8.0); } overline(ui, p, t); ui.add_space(2.0); }
+            ui.push_id(i, |ui| draw(ui, i));
+            continue;
+        }
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             for i in row {
                 let x = ui.cursor().min.x;
-                let r = ui.push_id(i, |ui| draw(ui, *i)).response.rect;
-                if i != &row[0] && each[*i].1 == 1 && each[*i - 1].1 == 1 { ui.painter().vline(x, r.y_range().shrink(4.0), Stroke::new(1.0, p.stroke)); }
+                let group = starts(*i);
+                let r = ui.push_id(i, |ui| ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if tagged {
+                        let width = unit_width(&each[*i]).unwrap_or(80.0);
+                        let (t, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
+                        if let Some(g) = group {
+                            ui.painter().text(pos2(t.left() + 8.0, t.center().y), Align2::LEFT_CENTER, g.to_uppercase(), semi(10.5), p.a);
+                            ui.painter().hline(t.left() + 8.0..=t.right() - 4.0, t.bottom() - 1.0, Stroke::new(1.0, p.stroke));
+                        } else if starts_before(tags, *i) { ui.painter().hline(t.left()..=t.right() - 4.0, t.bottom() - 1.0, Stroke::new(1.0, p.stroke)); }
+                    }
+                    draw(ui, *i)
+                })).response.rect;
+                let line = if group.is_some() && i != &row[0] { Stroke::new(1.5, p.text3) } else { Stroke::new(1.0, p.stroke) };
+                if i != &row[0] && (group.is_some() || each[*i].1 == 1 && each[*i - 1].1 == 1) { ui.painter().vline(x, r.y_range().shrink(4.0), line); }
             }
         });
     }
@@ -536,18 +557,21 @@ pub fn in_pairs(ui: &mut Ui, p: &Palette, count: usize, mut draw: impl FnMut(&mu
 
 /// Levels with other settings (asked for as None) next to them when there is room, else below.
 pub fn strips_and(ui: &mut Ui, p: &Palette, count: usize, draw: impl FnMut(&mut Ui, Option<usize>)) { mixed_and(ui, p, &vec![(p.clone(), 1); count], draw) }
-pub fn mixed_and(ui: &mut Ui, p: &Palette, each: &[(Palette, usize)], mut draw: impl FnMut(&mut Ui, Option<usize>)) {
+/// Whether thing `i` belongs to a named group: the group's line runs on over it.
+fn starts_before(tags: &[&str], i: usize) -> bool { tags.get(i).is_some_and(|t| !t.is_empty()) }
+pub fn mixed_and(ui: &mut Ui, p: &Palette, each: &[(Palette, usize)], draw: impl FnMut(&mut Ui, Option<usize>)) { mixed_and_tagged(ui, p, each, &[], draw) }
+pub fn mixed_and_tagged(ui: &mut Ui, p: &Palette, each: &[(Palette, usize)], tags: &[&str], mut draw: impl FnMut(&mut Ui, Option<usize>)) {
     let taken: Option<f32> = each.iter().map(unit_width).sum();
     if let Some(w) = taken.filter(|w| ui.available_width() - w - 24.0 >= 430.0) {
         let side = ui.available_width() - w - 24.0;
         ui.horizontal_top(|ui| {
-            ui.vertical(|ui| { ui.set_width(w); mixed(ui, p, each, |ui, i| draw(ui, Some(i))); });
+            ui.vertical(|ui| { ui.set_width(w); mixed_tagged(ui, p, each, tags, |ui, i| draw(ui, Some(i))); });
             ui.add_space(16.0);
             ui.vertical(|ui| { ui.set_width(side); draw(ui, None); });
         });
         return;
     }
-    mixed(ui, p, each, |ui, i| draw(ui, Some(i)));
+    mixed_tagged(ui, p, each, tags, |ui, i| draw(ui, Some(i)));
     // the line only when something follows it
     let (line, from) = (ui.painter().add(Shape::Noop), ui.cursor().min);
     if !each.is_empty() { ui.add_space(17.0); }
@@ -1179,4 +1203,28 @@ mod tests {
         assert_eq!(Range { min: 10.0, max: 500.0, step: 10.0 }.snap(87.0), 90.0);
         assert_eq!(PERCENT.snap(140.0), 100.0);
     }
+}
+
+/// A level strip that isn't one of the device's own controls, drawn in a row with them: the Mixer's own channels.
+pub struct Extra { pub id: String, pub icon: &'static str, pub label: String, pub hint: Option<String>, pub on: bool, pub enabled: bool, pub max: f64, pub value: f64,
+    pub level: Option<f32>, pub decibels: bool, pub button: (String, bool), pub choice: Option<(String, Vec<(String, bool)>)>, pub first: bool,
+    /// The heading it stands under in the Mixer: Hardware or Apps; empty for the main level.
+    pub group: &'static str }
+#[derive(Default, Clone, Copy)]
+pub struct ExtraHit { pub value: Option<f64>, pub clicked: bool, pub pick: Option<usize> }
+pub fn extra(ui: &mut Ui, p: &Palette, e: &Extra) -> ExtraHit {
+    let mut v = e.value;
+    let s = Strip { icon: e.icon, label: &e.label, hint: e.hint.as_deref(), on: e.on, enabled: e.enabled, range: Range { min: 0.0, max: e.max, step: 1.0 }, unit: "%", note: None, level: e.level, decibels: e.decibels, shine: false, button: Some((&e.button.0, e.button.1, true)) };
+    let mut hit = ExtraHit::default();
+    ui.vertical(|ui| {
+        let (changed, clicked) = strip(ui, p, &s, &mut v);
+        hit = ExtraHit { value: changed.then_some(v), clicked, pick: None };
+        if let Some((cur, names)) = &e.choice {
+            let width = strip_width(p).map_or(160.0, |x| x - 8.0);
+            let room = ((width - 34.0) / 7.2).max(6.0) as usize;
+            let short = if cur.chars().count() > room { format!("{}…", cur.chars().take(room - 1).collect::<String>().trim_end()) } else { cur.clone() };
+            hit.pick = dropdown(ui, ("extra", &e.id), width, &short, names);
+        }
+    });
+    hit
 }

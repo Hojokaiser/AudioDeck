@@ -18,6 +18,8 @@ mod mixer;
 mod net;
 mod packs;
 mod profile;
+#[cfg(target_os = "linux")]
+mod routes;
 mod session;
 mod speakers;
 mod system;

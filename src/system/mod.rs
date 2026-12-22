@@ -71,7 +71,8 @@ impl Endpoint {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct App { pub id: String, pub name: String, pub dir: Dir, pub volume: f32, pub muted: bool, pub endpoint: String, pub movable: bool }
+/// `node`: the sound server's id for its stream, where there is one (Linux), to record it.
+pub struct App { pub id: String, pub name: String, pub dir: Dir, pub volume: f32, pub muted: bool, pub endpoint: String, pub movable: bool, pub node: String }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Clock { pub rate: u32, pub forced_rate: u32, pub quantum: u32, pub forced_quantum: u32 }

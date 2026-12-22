@@ -52,10 +52,14 @@ pub struct Settings {
     /// The colour of the whole app, "#RRGGBB". Empty: as the style has it.
     pub accent: String,
     pub effects: Chains,
+    /// Inputs heard through the speakers (Linux): PipeWire name → on, level.
+    pub listen: BTreeMap<String, (bool, f32)>,
+    /// Apps recorded into the "AudioDeck mix" input (Linux), by name.
+    pub rec_apps: std::collections::BTreeSet<String>,
     pub my_presets: Vec<(String, [f32; 10])>,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { skin: "studio-light".into(), controls: String::new(), toggles: String::new(), size: 1.0, last_device: None, follow: false, fold_computer: false, accent: String::new(), index_url: String::new(), prefs: BTreeMap::new(), variants: BTreeMap::new(), advanced: false, check_community: true, loud: false, meters: true, visible: true, streams: vec![], effects: Chains::new(), my_presets: vec![] } }
+    fn default() -> Self { Settings { skin: "studio-light".into(), controls: String::new(), toggles: String::new(), size: 1.0, last_device: None, follow: false, fold_computer: false, accent: String::new(), index_url: String::new(), prefs: BTreeMap::new(), variants: BTreeMap::new(), advanced: false, check_community: true, loud: false, meters: true, visible: true, streams: vec![], effects: Chains::new(), listen: BTreeMap::new(), rec_apps: Default::default(), my_presets: vec![] } }
 }
 fn settings_file() -> PathBuf { profile::data_dir().join("settings.json") }
 
@@ -95,6 +99,13 @@ pub struct App {
     pub effects: Effects,
     pub fx: Support,
     sent: Option<(Vec<(String, String)>, Chains, String)>,
+    /// When the effects were last changed, and the apps moved into their own equalizer since (with when).
+    sent_at: Option<Instant>,
+    moved: std::collections::HashMap<(String, String), Instant>,
+    #[cfg(target_os = "linux")]
+    routes: crate::routes::Routes,
+    #[cfg(target_os = "linux")]
+    routed: Option<crate::routes::Want>,
     jobs: (Sender<Job>, Receiver<Job>),
     toasts: Vec<(String, bool, Instant)>,
     confirm: Option<(String, String)>,
@@ -130,7 +141,8 @@ impl App {
         let wake = |c: &Context| { let c = c.clone(); move || c.request_repaint() };
         let pal = Palette::new(&Skin::default());
         let mut app = App {
-            system: System::start(wake(&ctx)), effects: Effects::start(wake(&ctx)), fx: crate::effects::support(), st: Default::default(), raw: Default::default(), screens: Default::default(), sent: None,
+            system: System::start(wake(&ctx)), effects: Effects::start(wake(&ctx)), fx: crate::effects::support(), st: Default::default(), raw: Default::default(), screens: Default::default(), sent: None, sent_at: None, moved: Default::default(),
+            #[cfg(target_os = "linux")] routes: crate::routes::Routes::start(), #[cfg(target_os = "linux")] routed: None,
             set, saved: None, lib: Library::default(), devices: vec![], dev: None, status: Status::Connecting, hub: Hub::default(), panels: IndexMap::new(), panel_errors: IndexMap::new(), nav: AppNav::default(), presets: vec![],
             followed: None, meter: system::meter::Meter::new(wake(&ctx)), finder: crate::net::Finder::new(wake(&ctx)), casts: Default::default(), spectrum: Default::default(), moving: false, page: args.page.clone().unwrap_or_default(), skins: vec![], skin: Skin::default(), pal, images: Images::default(), jobs: channel(), toasts: vec![], confirm: None, speaker: None, layout: Default::default(), catalog: Catalog::default(), edit: Edit::default(), drawn: vec![], titled: false, jacks: None, pages: Default::default(), started: Instant::now(), args, ctx,
         };
@@ -328,11 +340,31 @@ impl App {
         let Some(d) = self.default_end(Dir::Out).and_then(|e| self.device_of(&e)) else { return };
         if self.dev.as_ref().is_none_or(|x| x.key != d.key) { self.switch_to(d); }
     }
+    /// Each app with an equalizer of its own goes through it, if it plays where sound goes by default: an app sent to
+    /// a device on purpose stays there.
+    fn route_apps(&mut self) {
+        // the stand-ins need a moment to start after a change
+        if self.sent_at.is_none_or(|t| t.elapsed() < Duration::from_millis(2500)) { if self.sent_at.is_some() { self.ctx.request_repaint_after(Duration::from_millis(600)); } return; }
+        for a in self.st.apps.clone() {
+            let key = crate::effects::app_key(a.dir, &a.name);
+            let Some(e) = self.set.effects.get(&key).filter(|c| c.on).and_then(|_| crate::effects::app_endpoint(&key)) else { continue };
+            let node = crate::effects::app_node(&e);
+            if a.endpoint == node || !a.movable { continue; }
+            let default = self.st.endpoints.iter().find(|x| x.dir == a.dir && x.default).map(|x| x.id.clone());
+            if !a.endpoint.is_empty() && Some(&a.endpoint) != default.as_ref() { continue; }
+            // once, then again only after a while if it didn't take
+            let at = (a.id.clone(), node.clone());
+            if self.moved.get(&at).is_some_and(|t| t.elapsed() < Duration::from_secs(10)) { continue; }
+            self.moved.insert(at, Instant::now());
+            self.system.run(crate::system::Action::AppMove { app: a.id, dir: a.dir, endpoint: node });
+        }
+    }
     fn page_exists(&self) -> bool {
-        match self.page.as_str() { "" => false, "@speakers" | "@record" => self.dev.as_ref().is_some_and(|d| !d.preview), "@setup" => self.dev.as_ref().is_some_and(|d| !d.preview), "@mixer" => self.panels.contains_key("@mixer"), x => x.starts_with('@') || self.panels.contains_key(x) || self.panel_errors.contains_key(x) }
+        match self.page.as_str() { "" => false, "@speakers" | "@record" => self.dev.as_ref().is_some_and(|d| !d.preview), "@setup" => self.dev.as_ref().is_some_and(|d| !d.preview), "@mixer" => self.dev.as_ref().is_some_and(|d| !d.preview), x => x.starts_with('@') || self.panels.contains_key(x) || self.panel_errors.contains_key(x) }
     }
     pub fn home(&self) -> String {
-        if let Some(i) = self.side().0.into_iter().flat_map(|g| g.items).next() { return i.0; }
+        // the Mixer is always listed, even before the card's outputs are known: it is never where a device opens
+        if let Some(i) = self.side().0.into_iter().flat_map(|g| g.items).find(|i| i.0 != crate::mixer::PAGE) { return i.0; }
         if self.dev.is_some() { self.catalog.speakers.clone().unwrap_or_else(|| "@speakers".into()) } else { "@devices".into() }
     }
 
@@ -484,8 +516,24 @@ impl App {
         // keep the running effects in step with the settings and the devices that are there
         if self.fx == Support::Yes && self.st.ready && self.st.error.is_none() && self.args.screenshot.is_none() {
             let extra = if cfg!(target_os = "linux") { crate::net::pipewire_modules(&self.set.streams, self.set.visible) } else { String::new() };
-            let job = (self.st.endpoints.iter().map(|e| (e.id.clone(), e.layout.clone())).collect::<Vec<_>>(), self.set.effects.clone(), extra.clone());
-            if self.sent.as_ref() != Some(&job) { self.effects.set(self.st.endpoints.clone(), self.set.effects.clone(), extra); self.sent = Some(job); }
+            // the devices, and on Linux a stand-in for each app with an equalizer of its own
+            let mut eps = self.st.endpoints.clone();
+            if cfg!(target_os = "linux") { eps.extend(self.set.effects.iter().filter(|x| x.1.on).filter_map(|x| crate::effects::app_endpoint(x.0))); }
+            let job = (eps.iter().map(|e| (e.id.clone(), e.layout.clone())).collect::<Vec<_>>(), self.set.effects.clone(), extra.clone());
+            if self.sent.as_ref() != Some(&job) {
+                if self.sent.as_ref().is_none_or(|s| s.0 != job.0) { self.sent_at = Some(Instant::now()); }
+                self.effects.set(eps, self.set.effects.clone(), extra); self.sent = Some(job);
+            }
+            if cfg!(target_os = "linux") { self.route_apps(); }
+        }
+        #[cfg(target_os = "linux")]
+        if self.st.ready && self.args.screenshot.is_none() {
+            // inputs heard, and the apps in the mix: only those that are there now
+            let listen = self.set.listen.iter().filter(|x| x.1.0 && self.st.endpoints.iter().any(|e| e.dir == Dir::In && &e.id == x.0)).map(|x| (x.0.clone(), x.1.1)).collect();
+            let mut mix: Vec<String> = self.st.apps.iter().filter(|a| a.dir == Dir::Out && !a.node.is_empty() && self.set.rec_apps.contains(&a.name)).map(|a| a.node.clone()).collect();
+            mix.sort();
+            let want = crate::routes::Want { listen, mix };
+            if self.routed.as_ref() != Some(&want) { self.routes.set(want.clone()); self.routed = Some(want); }
         }
         if self.set.follow && self.edit.on == false { self.follow_default(); }
         if self.saved.is_some_and(|t| t.elapsed() > Duration::from_millis(500)) { self.save_now(); }
@@ -525,7 +573,7 @@ impl App {
             _ => vec![],
         };
         let mut go = vec![];
-        let r = f(&mut Ctx { device_picture: mine, layout: &self.layout, catalog: &self.catalog, edit: self.edit.on, titled: self.titled, spots: vec![], p: &pal, hub: &mut self.hub, images: &mut self.images, profile: profile.as_deref(), variant: variant.as_ref(), panels: &self.panels, presets: &self.presets, device_title: &title, device_icon: icon, worn: self.dev.as_ref().is_some_and(|d| d.kind.worn()),
+        let r = f(&mut Ctx { device_picture: mine, layout: &self.layout, catalog: &self.catalog, edit: self.edit.on, titled: self.titled, spots: vec![], extra: vec![], extra_out: vec![], extra_drawn: false, p: &pal, hub: &mut self.hub, images: &mut self.images, profile: profile.as_deref(), variant: variant.as_ref(), panels: &self.panels, presets: &self.presets, device_title: &title, device_icon: icon, worn: self.dev.as_ref().is_some_and(|d| d.kind.worn()),
             status: (&status.0, status.1), phones, wear: &wear, testing, speaker: &mut self.speaker, go: &mut go, live });
         for g in go {
             match g {
@@ -656,7 +704,8 @@ impl App {
         }
         let page = self.page.clone();
         match page.as_str() {
-            "@sound" | "@mixer" => self.page = self.home(), "@speakers" => self.speakers_page(ui), "@record" => self.record_page(ui), "@effects" => self.effects_page(ui), "@apps" => self.apps_page(ui), "@devices" => self.devices_page(ui),
+            "@sound" => self.page = self.home(), "@speakers" => self.speakers_page(ui), "@record" => self.page = crate::mixer::PAGE.into(), "@effects" => self.effects_page(ui), "@apps" => if self.dev.as_ref().is_some_and(|d| !d.preview) { self.page = crate::mixer::PAGE.into() } else { self.apps_page(ui) },
+            "@mixer" => self.mixer_page(ui), "@devices" => self.devices_page(ui),
             "@access" => self.access_page(ui), "@teach" => self.teach_page(ui), "@setup" => self.setup_page(ui), "@settings" => self.settings_page(ui), "@tools" => self.tools_page(ui),
             id => if let Some(d) = self.panels.get(id).cloned() {
                 if id != "@mixer" && self.needs_access() { ui.multiply_opacity(0.55); } // nothing here is known yet

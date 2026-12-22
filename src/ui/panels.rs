@@ -152,6 +152,10 @@ pub struct Ctx<'a> {
     pub titled: bool,
     /// Where each control was drawn (catalog id, place), collected while editing.
     pub spots: Vec<(String, Rect)>,
+    /// Strips of the Mixer's own drawn in the same row as the block's levels, and what was done to them.
+    pub extra: Vec<w::Extra>,
+    pub extra_out: Vec<w::ExtraHit>,
+    pub extra_drawn: bool,
     /// The side a test sound is playing on.
     pub testing: Option<usize>,
     pub speaker: &'a mut Option<Spk>,
@@ -237,9 +241,29 @@ impl Ctx<'_> {
     fn levels(&mut self, ui: &mut Ui, levels: &[Vec<ControlDef>], rest: &[ControlDef]) {
         let p = self.p;
         let each: Vec<(Palette, usize)> = levels.iter().map(|u| (self.drawn_as(&u[0]), u.iter().filter(|c| c.is_level()).count())).collect();
-        if rest.is_empty() { w::mixed(ui, p, &each, |ui, i| self.unit(ui, &levels[i])); return; }
-        w::mixed_and(ui, p, &each, |ui, i| match i {
-            Some(i) => self.unit(ui, &levels[i]),
+        // the Mixer's own strips: the first ones before the device's, the rest after
+        let pre: Vec<usize> = (0..self.extra.len()).filter(|&i| self.extra[i].first).collect();
+        let post: Vec<usize> = (0..self.extra.len()).filter(|&i| !self.extra[i].first).collect();
+        let (np, nl) = (pre.len(), levels.len());
+        let mut all: Vec<(Palette, usize)> = pre.iter().map(|_| (p.clone(), 1)).collect();
+        all.extend(each);
+        all.extend(post.iter().map(|_| (p.clone(), 1)));
+        let each = all;
+        self.extra_drawn = !self.extra.is_empty();
+        self.extra_out = vec![w::ExtraHit::default(); self.extra.len()];
+        let one = |me: &mut Self, ui: &mut Ui, i: usize| {
+            let k = if i < np { pre[i] } else if i < np + nl { return me.unit(ui, &levels[i - np]) } else { post[i - np - nl] };
+            let r = ui.scope(|ui| me.extra_out[k] = w::extra(ui, p, &me.extra[k])).response.rect;
+            // in Edit: moved and taken off like any control
+            if me.edit { me.spots.push((me.extra[k].id.clone(), r)); }
+        };
+        // in the Mixer: a heading over the device's inputs and one over the apps
+        let tags: Vec<&str> = if self.extra.is_empty() { vec![] } else {
+            pre.iter().map(|&k| self.extra[k].group).chain((0..nl).map(|_| super::pages::HARDWARE)).chain(post.iter().map(|&k| self.extra[k].group)).collect()
+        };
+        if rest.is_empty() { w::mixed_tagged(ui, p, &each, &tags, |ui, i| one(self, ui, i)); return; }
+        w::mixed_and_tagged(ui, p, &each, &tags, |ui, i| match i {
+            Some(i) => one(self, ui, i),
             None => for (i, c) in rest.iter().enumerate() { if i > 0 { w::separator(ui, p); } ui.push_id(("rest", i), |ui| self.control(ui, c)); },
         });
     }
