@@ -10,7 +10,7 @@ use std::time::Duration;
 pub mod meter;
 pub mod record;
 pub mod spectrum;
-#[cfg(target_os = "linux")] pub use backend::pipewire_tool;
+#[cfg(target_os = "linux")] pub use backend::{pipewire, pipewire_tool};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Dir { Out, In }

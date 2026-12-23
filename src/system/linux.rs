@@ -9,12 +9,22 @@ pub const POLL: Duration = Duration::from_secs(20); // changes arrive as events;
 pub struct Backend { events: Option<Child>, has_clock: bool }
 
 /// A PipeWire tool that may change things. In a Flatpak only programs that call themselves a manager may,
-/// so there it's the copy shipped with the app, with a configuration that says so.
+/// so there it gets a configuration that says so.
 pub fn pipewire_tool(name: &str) -> Command {
     const OWN: &str = "/app/pipewire";
     if !std::path::Path::new(OWN).exists() { return Command::new(name); }
-    let mut c = Command::new(format!("{OWN}/bin/{name}"));
-    c.env("LD_LIBRARY_PATH", format!("{OWN}/lib")).env("PIPEWIRE_CONFIG_DIR", format!("{OWN}/manager"));
+    let mut c = Command::new(name);
+    c.env("PIPEWIRE_CONFIG_DIR", format!("{OWN}/manager"));
+    c
+}
+/// The PipeWire that runs the effects and network speakers. In a Flatpak: the runtime's, with the parts it lacks or has
+/// only in an older version (the filters, AirPlay, VBAN) shipped with the app.
+pub fn pipewire() -> Command {
+    const OWN: &str = "/app/pipewire";
+    if !std::path::Path::new(OWN).exists() { return Command::new("pipewire"); }
+    let theirs = format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH);
+    let mut c = Command::new(format!("{OWN}/bin/pipewire"));
+    c.env("PIPEWIRE_MODULE_DIR", format!("{OWN}/lib/pipewire-0.3:{theirs}/pipewire-0.3")).env("SPA_PLUGIN_DIR", format!("{OWN}/lib/spa-0.2:{theirs}/spa-0.2"));
     c
 }
 

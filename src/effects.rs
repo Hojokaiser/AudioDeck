@@ -204,6 +204,10 @@ fn pipewire_module(e: &Endpoint, c: &Chain) -> String {
             chain.push(format!("{{ type = builtin name = cut_{n} label = bq_highpass control = {{ \"Freq\" = {:.1} \"Q\" = 0.707 }} }}", get(&format!("cut_{n}:Freq"))));
             chain.push(format!("{{ type = builtin name = gate_{n} label = noisegate control = {{ \"Open Threshold\" = {:.6} \"Close Threshold\" = {:.6} \"Attack (s)\" = 0.005 \"Hold (s)\" = 0.15 \"Release (s)\" = 0.1 }} }}",
                 get(&format!("gate_{n}:Open Threshold")), get(&format!("gate_{n}:Close Threshold"))));
+            // The gate measures the sound itself only while its Level is "not a number", but PipeWire turns every Level it is
+            // given into 0, which keeps the gate shut. A link isn't corrected, so a small filter supplies it: 0 × log 0.
+            nodes.push(format!("{{ type = builtin name = level_{n} label = log control = {{ \"Control\" = 0.0 \"Base\" = 2.0 \"M1\" = 1.0 \"M2\" = 0.0 }} }}"));
+            links.push_str(&format!("          {{ output = \"level_{n}:Notify\" input = \"gate_{n}:Level\" }}\n"));
         }
         chain.push(format!("{{ type = builtin name = bass_{n} label = bq_lowshelf control = {{ \"Freq\" = 110.0 \"Q\" = 0.707 \"Gain\" = {:.2} }} }}", c.bass));
         for (i, b) in c.filters_of(c.on_right(&names[n])).iter().enumerate() {
@@ -345,7 +349,6 @@ mod imp {
     pub mod own {
         use super::*;
         use std::time::{Duration, Instant};
-        const PIPEWIRE: &str = "/app/pipewire";
         fn lock_file() -> PathBuf { conf().with_extension("lock") }
         /// Changes whenever the helper has to restart its filters.
         fn stamp() -> PathBuf { conf().with_extension("stamp") }
@@ -405,8 +408,8 @@ mod imp {
             while conf().exists() && current() {
                 let now = std::fs::read(stamp()).ok();
                 if now != last { tries = 0; last = now.clone(); }
-                let mut c = Command::new(format!("{PIPEWIRE}/bin/pipewire"));
-                c.arg("-c").arg(conf()).env("LD_LIBRARY_PATH", format!("{PIPEWIRE}/lib")).stdin(Stdio::null());
+                let mut c = crate::system::pipewire();
+                c.arg("-c").arg(conf()).stdin(Stdio::null());
                 unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
                 let Ok(mut child) = c.spawn() else { return 1 };
                 // network devices it should have made; now and then one doesn't come up, and a fresh start brings it
@@ -597,7 +600,8 @@ mod tests {
     #[test]
     fn config_links_every_node_once() {
         let t = pipewire_config(&[(&ep(Dir::In), &Chain { on: true, ..Default::default() })]);
-        assert_eq!(t.matches("output = \"").count(), 28); // 15 nodes for each of the two channels
+        assert_eq!(t.matches("output = \"").count(), 30); // 15 nodes in a row for each of the two channels, and the gate's level
+        for n in 0..2 { assert!(t.contains(&format!("{{ output = \"level_{n}:Notify\" input = \"gate_{n}:Level\" }}"))); }
         assert_eq!(t.matches('{').count(), t.matches('}').count());
     }
 }
@@ -617,5 +621,14 @@ mod live {
         c.spots.insert("Front left".into(), Spot { x: -1.0, y: 1.0 });
         c.spots.insert("Front right".into(), Spot { x: 2.0, y: 2.0 });
         std::fs::write(std::env::var("OUT").unwrap(), pipewire_config(&[(&e, &c)])).unwrap();
+    }
+    /// Writes a microphone's config with the noise gate at -40 dB to OUT.
+    #[test]
+    #[ignore]
+    fn gate_config() {
+        use super::*;
+        let mut e = tests::ep(Dir::In);
+        e.id = "audiodeck-test-mic".into();
+        std::fs::write(std::env::var("OUT").unwrap(), pipewire_config(&[(&e, &Chain { on: true, gate: -40.0, ..Default::default() })])).unwrap();
     }
 }

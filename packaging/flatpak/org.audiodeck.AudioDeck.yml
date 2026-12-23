@@ -14,53 +14,24 @@ finish-args:
   - --filesystem=xdg-run/pipewire-0
   - --talk-name=org.kde.StatusNotifierWatcher   # the tray icon
   - --system-talk-name=org.freedesktop.systemd1   # "Give permission" for USB devices; systemd asks for the password every time
-# parts of PipeWire that AudioDeck never starts
-cleanup:
-  - /pipewire/lib/pipewire-0.3/jack
-  - /pipewire/lib/pipewire-0.3/v4l2
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-combine-stream.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-echo-cancel.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-fallback-sink.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-netjack2-driver.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-netjack2-manager.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-parametric-equalizer.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-pipe-tunnel.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-protocol-pulse.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-protocol-simple.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-rtp-sap.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-rtp-sink.so
-  - /pipewire/lib/pipewire-0.3/libpipewire-module-rtp-source.so
-  - /pipewire/lib/spa-0.2/aec
-  - /pipewire/lib/spa-0.2/audiotestsrc
-  - /pipewire/lib/spa-0.2/videoconvert
-  - /pipewire/lib/spa-0.2/videotestsrc
-  - /pipewire/bin/pw-dot
-  - /pipewire/bin/pw-mididump
-  - /pipewire/bin/pw-mon
-  - /pipewire/bin/pw-profiler
-  - /pipewire/bin/pw-reserve
-  - /pipewire/bin/pw-top
-  - /pipewire/bin/pw-loopback
-  - /pipewire/bin/pw-container
-  - /pipewire/bin/pw-config
-  - /pipewire/bin/spa-*
-  - /pipewire/share/pipewire/filter-chain
-  - /pipewire/share/pipewire/filter-chain.conf
-  - /pipewire/share/pipewire/jack.conf
-  - /pipewire/share/pipewire/minimal.conf
-  - /pipewire/share/pipewire/pipewire-aes67.conf
-  - /pipewire/share/pipewire/pipewire-avb.conf
-  - /pipewire/share/pipewire/pipewire-pulse.conf
-  - /pipewire/share/pipewire/pipewire-pulse.conf.avail
 modules:
-  # The runtime's PipeWire lacks the filter chain that the equalizer is made of. Kept apart in /app/pipewire, only the equalizer uses it.
+  # The runtime's PipeWire lacks the filter chain that the equalizer is made of, and has AirPlay and VBAN only in an older version.
+  # Only those parts are kept, in /app/pipewire; the rest is the runtime's.
   - name: pipewire
     buildsystem: meson
-    config-opts: [--prefix=/app/pipewire, --libdir=lib, --buildtype=release, -Dauto_features=disabled, '-Dsession-managers=[]', -Dspa-plugins=enabled, -Dsupport=enabled, -Daudioconvert=enabled, -Ddbus=enabled, -Draop=enabled]  # raop: AirPlay speakers
+    build-options:
+      cflags: -fno-asynchronous-unwind-tables -fno-unwind-tables -ffunction-sections -fdata-sections
+      ldflags: -Wl,--gc-sections,--as-needed,-z,noseparate-code,-z,pack-relative-relocs
+    config-opts: [--prefix=/app/pipewire, --libdir=lib, --buildtype=minsize, -Dauto_features=disabled, '-Dsession-managers=[]', -Dspa-plugins=enabled, -Dsupport=enabled, -Daudioconvert=enabled, -Ddbus=enabled, -Draop=enabled, '-Dresampler-precomp-tuples=["24000,48000,0"]']  # raop: AirPlay speakers; tuples: big tables the filters don't use
     post-install:
       # PipeWire lets a Flatpak change sound settings only when it calls itself a manager
       - install -d /app/pipewire/manager && sed 's/^context.properties = {/&\n    media.category = Manager/' /app/pipewire/share/pipewire/client.conf > /app/pipewire/manager/client.conf && grep -q Manager /app/pipewire/manager/client.conf
-    cleanup: ['/pipewire/include', '/pipewire/lib/pkgconfig', '/pipewire/share/man', '/pipewire/share/locale']
+      - |
+        for f in bin/pipewire manager/client.conf lib/spa-0.2/filter-graph/libspa-filter-graph.so lib/spa-0.2/filter-graph/libspa-filter-graph-plugin-builtin.so \
+          lib/pipewire-0.3/libpipewire-module-filter-chain.so lib/pipewire-0.3/libpipewire-module-loopback.so lib/pipewire-0.3/libpipewire-module-raop-sink.so \
+          lib/pipewire-0.3/libpipewire-module-vban-recv.so lib/pipewire-0.3/libpipewire-module-vban-send.so
+        do install -D /app/pipewire/$f /app/keep/$f || exit 1; done
+        rm -r /app/pipewire && mv /app/keep /app/pipewire
     sources:
       - type: git
         url: https://gitlab.freedesktop.org/pipewire/pipewire.git
@@ -73,9 +44,15 @@ modules:
       build-args: [--share=network]   # cargo downloads the libraries in Cargo.lock; Flathub wants them listed as sources instead
       env:
         CARGO_HOME: /run/build/audiodeck/cargo
+        # As small as possible: Rust's standard library built for size too (-Zbuild-std; that is what RUSTC_BOOTSTRAP is for),
+        # a panic just ends the program, no crash tables, equal pieces of code only once.
+        RUSTC_BOOTSTRAP: '1'
+        RUSTFLAGS: >-
+          -Zunstable-options -Cpanic=immediate-abort -Zlocation-detail=none -Cforce-unwind-tables=no -Cllvm-args=-enable-machine-outliner=always
+          -Clink-arg=-Wl,--icf=all,-z,pack-relative-relocs,--no-eh-frame-hdr,-T,/run/build/audiodeck/packaging/flatpak/no-eh-frame.ld
     build-commands:
-      - cargo build --release --locked
-      - install -Dm755 target/release/audiodeck /app/bin/audiodeck
+      - cargo build --release --locked --target $(uname -m)-unknown-linux-gnu -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size
+      - install -Dm755 target/$(uname -m)-unknown-linux-gnu/release/audiodeck /app/bin/audiodeck
       - install -d /app/share/audiodeck && cp -r profiles /app/share/audiodeck/
       - install -Dm644 packaging/flatpak/org.audiodeck.AudioDeck.desktop -t /app/share/applications
       - install -Dm644 packaging/flatpak/org.audiodeck.AudioDeck.metainfo.xml -t /app/share/metainfo

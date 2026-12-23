@@ -1,4 +1,4 @@
-// Black and red gaming skin with sharp corners, a condensed font and sidebar/background art (PNG files in this folder).
+// Black and red gaming skin with sharp corners, a condensed font and sidebar/background art (pictures in this folder).
 {
   "$schema": "../../schema/skin.schema.json",
   "name": "Dragon",
@@ -7,8 +7,8 @@
   "displayFont": "Bahnschrift SemiBold, Bahnschrift, Segoe UI",
   "bodyFont": "Bahnschrift, Segoe UI",
   "images": {
-    "sidebar": "skin:sidebar.png",
-    "background": "skin:background.png"
+    "sidebar": "skin:sidebar.webp",
+    "background": "skin:background.webp"
   },
   "backgroundOpacity": 0.5,
   "colors": {

@@ -150,17 +150,14 @@ impl Session {
 /// AirPlay: PipeWire's own sender in a small PipeWire of its own, only while there is sound, so the speaker isn't woken otherwise.
 #[cfg(target_os = "linux")]
 fn airplay(t: &Target) -> Result<std::process::Child, String> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("audiodeck");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let conf = dir.join(format!("{}.conf", t.node()));
     let text = format!("context.properties = {{ log.level = 0 }}\ncontext.spa-libs = {{ audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }}\n\
 context.modules = [\n  {{ name = libpipewire-module-rt args = {{ nice.level = -11 }} flags = [ ifexists nofail ] }}\n  {{ name = libpipewire-module-protocol-native }}\n  {{ name = libpipewire-module-client-node }}\n  {{ name = libpipewire-module-adapter }}\n{}]\n", crate::net::airplay_modules(t));
     std::fs::write(&conf, text).map_err(|e| e.to_string())?;
-    // in the Flatpak: the PipeWire shipped with the app, which has the AirPlay part
-    let own = std::path::Path::new("/app/pipewire/bin/pipewire");
-    let mut c = Command::new(if own.exists() { own.as_os_str() } else { std::ffi::OsStr::new("pipewire") });
-    if own.exists() { c.env("LD_LIBRARY_PATH", "/app/pipewire/lib"); }
+    let mut c = crate::system::pipewire();
     c.arg("-c").arg(&conf).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
     c.spawn().map_err(|e| format!("the AirPlay sender didn't start: {e}"))
