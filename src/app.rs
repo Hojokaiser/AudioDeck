@@ -448,9 +448,22 @@ impl App {
     pub fn pick_device_picture(&mut self) {
         self.spawn(|| rfd::FileDialog::new().set_title("A picture of your device").add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]).pick_file(), |a, f| if let Some(f) = f { a.keep_picture(&f, PICTURE); });
     }
+    /// Upright, the way the camera was held. Goes by what is in the file, not by its name.
+    fn open_picture(from: &std::path::Path) -> Result<image::DynamicImage, String> {
+        use image::ImageDecoder;
+        let bytes = std::fs::read(from).map_err(|e| e.to_string())?;
+        let kind = match bytes.get(4..12) { Some(b"ftypavif" | b"ftypavis") => Some("an AVIF"), Some(b) if b.starts_with(b"ftyphe") || b == b"ftypmif1" => Some("a HEIC"), _ => None };
+        if let Some(k) = kind { return Err(format!("This is {k} picture, which AudioDeck can't open. Save it as JPEG or PNG first.")); }
+        let bad = |_| "This picture can't be read. Use a JPEG, PNG or WebP.".to_string();
+        let mut d = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?.into_decoder().map_err(bad)?;
+        let turn = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+        let mut img = image::DynamicImage::from_decoder(d).map_err(bad)?;
+        img.apply_orientation(turn);
+        Ok(img)
+    }
     /// A copy, so it still works when the original is moved or deleted. Drawing it anew leaves out where and when a photo was taken.
     fn copy_picture(from: &std::path::Path) -> Result<PathBuf, String> {
-        let img = image::ImageReader::open(from).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?.decode().map_err(|_| "This picture can't be read.".to_string())?;
+        let img = Self::open_picture(from)?;
         let img = if img.width().max(img.height()) > 1000 { img.thumbnail(1000, 1000) } else { img };
         let dir = profile::data_dir().join("pictures");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -635,15 +648,15 @@ impl App {
             };
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::click());
             self.with_ctx(|c| c.device_art(ui, r));
-            if self.edit.on {
-                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Change the picture"));
-                let hot = resp.hovered() || resp.has_focus();
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Change the picture"));
+            let hot = resp.hovered() || resp.has_focus();
+            if self.edit.on || hot {
                 ui.painter().rect_stroke(r, p.radius, Stroke::new(1.5, if hot { p.a } else { p.a.gamma_multiply(0.5) }), StrokeKind::Inside);
                 let c = r.right_top() + vec2(-15.0, 15.0);
                 ui.painter().circle_filled(c, 12.0, p.a);
                 w::icon_at(ui.painter(), c, "ImagePlusOutline", 14.0, p.on_accent);
-                if resp.on_hover_text("Use a picture of your own device. It stays on this computer.").on_hover_cursor(CursorIcon::PointingHand).clicked() { self.pick_device_picture(); }
-                if self.device_picture().is_some() && w::button_w(ui, &p, "Original picture", Some("Undo"), false, Some(ui.available_width())).clicked() { self.set_pref(PICTURE, String::new()); }
+                if resp.on_hover_text("Use your own photo of this device. It stays on this computer unless you share the device's profile.").on_hover_cursor(CursorIcon::PointingHand).clicked() { self.pick_device_picture(); }
+                if self.edit.on && self.device_picture().is_some() && w::button_w(ui, &p, "Original picture", Some("Undo"), false, Some(ui.available_width())).clicked() { self.set_pref(PICTURE, String::new()); }
             }
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
@@ -855,5 +868,32 @@ impl App {
         }
         if changed { self.save(); }
         self.ctx.request_repaint_after(left.min(Duration::from_millis(500)));
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+    fn file(name: &str, b: &[u8]) -> PathBuf { let f = std::env::temp_dir().join(format!("audiodeck-{}-{name}", std::process::id())); std::fs::write(&f, b).unwrap(); f }
+
+    #[test]
+    fn a_photo_held_sideways_is_turned_upright() {
+        let mut j = vec![];
+        image::DynamicImage::new_rgb8(40, 20).write_to(&mut std::io::Cursor::new(&mut j), image::ImageFormat::Jpeg).unwrap();
+        // EXIF with orientation 6: turn it a quarter to the right
+        let exif: &[u8] = b"\xFF\xE1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let mut b = j[..2].to_vec(); b.extend(exif); b.extend(&j[2..]);
+        let f = file("side.jpg", &b);
+        let img = App::open_picture(&f).unwrap();
+        std::fs::remove_file(f).ok();
+        assert_eq!((img.width(), img.height()), (20, 40));
+    }
+
+    #[test]
+    fn says_which_kind_it_cannot_open_whatever_the_name() {
+        let f = file("photo.png", b"\0\0\0\x20ftypavif\0\0\0\0");
+        let e = App::open_picture(&f).unwrap_err();
+        std::fs::remove_file(f).ok();
+        assert!(e.contains("AVIF"), "{e}");
     }
 }
