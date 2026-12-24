@@ -486,6 +486,8 @@ impl App {
     pub fn jacks_of(&self, d: &Device) -> Vec<Jack> {
         let found = self.jacks.clone().filter(|j| !j.is_empty()).or_else(|| self.card_of(d).map(|c| c.jacks.clone())).unwrap_or_default();
         let mut v = crate::jacks::shown(d.sockets(), found, d.kind.worn() || d.kind == Kind::Microphone);
+        // sensors that only the device itself knows about
+        for j in v.iter_mut().filter(|j| j.plugged.is_none() && !j.sense.is_empty()) { j.plugged = self.hub.values.get(&j.sense).map(Val::on); }
         if d.kind == Kind::Hdmi { for (j, n) in v.iter_mut().filter(|j| j.digital).zip(self.screens_of(d)) { if !n.is_empty() { j.name = n; } } }
         v
     }
@@ -519,7 +521,11 @@ impl App {
         for e in events {
             match e {
                 Event::Status(s) => self.status = s,
-                Event::Value(k, v) => if !self.args.preview.iter().any(|x| x.0 == k) { self.hub.load(k, v) },
+                Event::Value(k, v) => if !self.args.preview.iter().any(|x| x.0 == k) {
+                    let before = self.dev.clone().filter(|d| self.hub.values.contains_key(&k) && d.sockets().is_some_and(|s| s.iter().any(|s| s.sense == k))).map(|d| (self.jacks_of(&d), d));
+                    self.hub.load(k, v);
+                    if let Some((old, d)) = before { let new = self.jacks_of(&d); self.plug_news(&old, &new); }
+                },
                 Event::Db(k, v) => { self.hub.db.insert(k, v); }
                 Event::Missing(k) => { self.hub.missing.insert(k); }
                 Event::Failed(e) => self.toast(e, true),

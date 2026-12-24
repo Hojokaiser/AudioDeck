@@ -27,7 +27,7 @@ modules:
       # PipeWire lets a Flatpak change sound settings only when it calls itself a manager
       - install -d /app/pipewire/manager && sed 's/^context.properties = {/&\n    media.category = Manager/' /app/pipewire/share/pipewire/client.conf > /app/pipewire/manager/client.conf && grep -q Manager /app/pipewire/manager/client.conf
       - |
-        for f in bin/pipewire manager/client.conf lib/spa-0.2/filter-graph/libspa-filter-graph.so lib/spa-0.2/filter-graph/libspa-filter-graph-plugin-builtin.so \
+        for f in bin/pipewire manager/client.conf lib/spa-0.2/filter-graph/libspa-filter-graph.so lib/spa-0.2/filter-graph/libspa-filter-graph-plugin-builtin.so lib/spa-0.2/filter-graph/libspa-filter-graph-plugin-ladspa.so \
           lib/pipewire-0.3/libpipewire-module-filter-chain.so lib/pipewire-0.3/libpipewire-module-loopback.so lib/pipewire-0.3/libpipewire-module-raop-sink.so \
           lib/pipewire-0.3/libpipewire-module-vban-recv.so lib/pipewire-0.3/libpipewire-module-vban-send.so
         do install -D /app/pipewire/$f /app/keep/$f || exit 1; done
@@ -37,6 +37,20 @@ modules:
         url: https://gitlab.freedesktop.org/pipewire/pipewire.git
         tag: 1.6.12
         commit: d3069f761fe7d6e54980d55d59de22ce8cdf6bb4
+  # Noise cancellation. This version, because its model is 90 kB; the later ones carry several MB.
+  - name: noise
+    buildsystem: simple
+    build-commands:
+      - install -d /app/lib/audiodeck && sh wrap/build.sh . /app/lib/audiodeck/noise.so
+      - install -Dm644 COPYING /app/share/licenses/rnnoise/COPYING
+    sources:
+      - type: git
+        url: https://github.com/xiph/rnnoise.git
+        tag: v0.1.1
+        commit: 6cbfd53eb348a8d394e0757b4025c6ded34eb2b6
+      - type: dir
+        path: noise
+        dest: wrap
   - name: audiodeck
     buildsystem: simple
     build-options:
@@ -53,7 +67,7 @@ modules:
     build-commands:
       - cargo build --release --locked --target $(uname -m)-unknown-linux-gnu -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size
       - install -Dm755 target/$(uname -m)-unknown-linux-gnu/release/audiodeck /app/bin/audiodeck
-      - install -d /app/share/audiodeck && cp -r profiles /app/share/audiodeck/
+      - install -d /app/share/audiodeck && cp -r profiles /app/share/audiodeck/ && rm -r /app/share/audiodeck/profiles/schema   # only for writing profiles, and online
       - install -Dm644 packaging/flatpak/org.audiodeck.AudioDeck.desktop -t /app/share/applications
       - install -Dm644 packaging/flatpak/org.audiodeck.AudioDeck.metainfo.xml -t /app/share/metainfo
       - install -Dm644 packaging/flatpak/icon.svg /app/share/icons/hicolor/scalable/apps/org.audiodeck.AudioDeck.svg

@@ -87,8 +87,10 @@ pub struct Chain {
     pub low_cut: f32,
     /// Microphones: silence anything below this level in dB (-90 = off).
     pub gate: f32,
+    /// Noise cancellation: how much of the noise around voices goes away, in percent (0 = off).
+    pub noise: f32,
 }
-impl Default for Chain { fn default() -> Self { Chain { on: false, bands: [0.0; 10], expert: false, custom: vec![], split: false, right_bands: [0.0; 10], right_custom: vec![], room: false, spots: BTreeMap::new(), bass: 0.0, treble: 0.0, preamp: 0.0, low_cut: 0.0, gate: -90.0 } } }
+impl Default for Chain { fn default() -> Self { Chain { on: false, bands: [0.0; 10], expert: false, custom: vec![], split: false, right_bands: [0.0; 10], right_custom: vec![], room: false, spots: BTreeMap::new(), bass: 0.0, treble: 0.0, preamp: 0.0, low_cut: 0.0, gate: -90.0, noise: 0.0 } } }
 
 impl Chain {
     /// Lower the signal by the largest boost, so effects can't distort.
@@ -118,8 +120,8 @@ impl Chain {
         let far = channels.iter().filter_map(|c| self.spots.get(c)).map(|s| s.distance()).fold(0.0, f32::max);
         channels.iter().map(|c| self.spots.get(c).map_or((0.0, 0.0), |s| ((far - s.distance()) / 343.0, 20.0 * (s.distance() / far).log10()))).collect()
     }
-    /// What only a restart of the filters can change: the bands' shapes and number, and the room on or off.
-    pub fn shape(&self) -> (bool, Vec<Filter>, Vec<Filter>, bool) { (self.expert, self.filters_of(false).iter().map(|b| b.filter).collect(), self.filters_of(true).iter().map(|b| b.filter).collect(), self.room) }
+    /// What only a restart of the filters can change: the bands' shapes and number, and the room and noise cancellation on or off.
+    pub fn shape(&self) -> (bool, Vec<Filter>, Vec<Filter>, bool, bool) { (self.expert, self.filters_of(false).iter().map(|b| b.filter).collect(), self.filters_of(true).iter().map(|b| b.filter).collect(), self.room, self.noise > 0.0) }
 }
 
 /// Chains by endpoint (see `key`).
@@ -164,12 +166,35 @@ pub fn tag(e: &Endpoint) -> String { format!("audiodeck-{}", slug(&key(e))) }
 fn slug(key: &str) -> String { key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect() }
 fn lin(db: f32) -> f32 { 10f32.powf(db / 20.0) }
 
+/// The noise cancellation the Flatpak and the AppImage bring, see packaging/flatpak/noise. It is made for voices: music loses detail in it.
+fn noise_lib() -> Option<&'static str> {
+    const FLATPAK: &str = "/app/lib/audiodeck/noise.so";
+    if cfg!(test) { return Some(FLATPAK); }
+    if !cfg!(target_os = "linux") { return None; }
+    static LIB: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    LIB.get_or_init(|| {
+        if std::path::Path::new(FLATPAK).exists() { return Some(FLATPAK.into()); }
+        // An AppImage is gone when its window closes, but the effects stay: they get a copy that stays too.
+        let new = std::fs::read(std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.join("../lib/audiodeck/noise.so")).ok()?;
+        let copy = crate::profile::data_dir().join("noise.so");
+        if std::fs::read(&copy).ok().as_ref() != Some(&new) {
+            std::fs::create_dir_all(copy.parent()?).ok()?;
+            // a running filter keeps the old file
+            std::fs::write(copy.with_extension("new"), new).and_then(|_| std::fs::rename(copy.with_extension("new"), &copy)).ok()?;
+        }
+        copy.to_str().filter(|p| !p.contains(['"', '\\'])).map(str::to_string)
+    }).as_deref()
+}
+pub fn can_cancel_noise() -> bool { noise_lib().is_some() }
+
 /// Filter controls by "node:Control" name, for channel `n` of `names`.
 fn controls(c: &Chain, dir: Dir, names: &[String]) -> Vec<(String, f32)> {
     let placed = c.placed(names);
     let mut v = vec![];
     for (n, (delay, level)) in placed.iter().enumerate() {
         v.push((format!("pre_{n}:Mult"), lin(c.gain() + level)));
+        // a subwoofer has no voices: it only waits as long as the others
+        if c.noise > 0.0 && can_cancel_noise() { v.push((format!("noise_{n}:Strength"), if is_sub(&names[n]) { 0.0 } else { c.noise / 100.0 })); }
         if dir == Dir::In {
             v.push((format!("cut_{n}:Freq"), if c.low_cut > 0.0 { c.low_cut } else { 5.0 }));
             let open = if c.gate > -90.0 { lin(c.gate) } else { 0.0 };
@@ -188,6 +213,8 @@ fn controls(c: &Chain, dir: Dir, names: &[String]) -> Vec<(String, f32)> {
     v
 }
 
+fn is_sub(channel: &str) -> bool { let c = channel.to_lowercase(); c.contains("sub") || c.contains("lfe") }
+
 /// Channel names as the room knows them ("Front left").
 fn channel_names(e: &Endpoint) -> Vec<String> { if e.channels.is_empty() { vec!["Mono".into()] } else { e.channels.iter().map(|c| c.0.clone()).collect() } }
 
@@ -197,11 +224,14 @@ fn pipewire_module(e: &Endpoint, c: &Chain) -> String {
     let names = channel_names(e);
     let ctl = controls(c, e.dir, &names);
     let get = |k: &str| ctl.iter().find(|x| x.0 == k).map_or(0.0, |x| x.1);
+    let noise = c.noise > 0.0 && can_cancel_noise();
     let (mut nodes, mut links, mut ins, mut outs) = (vec![], String::new(), vec![], vec![]);
     for n in 0..names.len() {
         let mut chain = vec![format!("{{ type = builtin name = pre_{n} label = linear control = {{ \"Mult\" = {:.6} \"Add\" = 0.0 }} }}", get(&format!("pre_{n}:Mult")))];
+        if e.dir == Dir::In { chain.push(format!("{{ type = builtin name = cut_{n} label = bq_highpass control = {{ \"Freq\" = {:.1} \"Q\" = 0.707 }} }}", get(&format!("cut_{n}:Freq")))); }
+        // before the gate, which then only has the voice to listen to
+        if noise { chain.push(format!("{{ type = ladspa name = noise_{n} plugin = \"{}\" label = noise control = {{ \"Strength\" = {:.3} }} }}", noise_lib().unwrap_or_default(), get(&format!("noise_{n}:Strength")))); }
         if e.dir == Dir::In {
-            chain.push(format!("{{ type = builtin name = cut_{n} label = bq_highpass control = {{ \"Freq\" = {:.1} \"Q\" = 0.707 }} }}", get(&format!("cut_{n}:Freq"))));
             chain.push(format!("{{ type = builtin name = gate_{n} label = noisegate control = {{ \"Open Threshold\" = {:.6} \"Close Threshold\" = {:.6} \"Attack (s)\" = 0.005 \"Hold (s)\" = 0.15 \"Release (s)\" = 0.1 }} }}",
                 get(&format!("gate_{n}:Open Threshold")), get(&format!("gate_{n}:Close Threshold"))));
             // The gate measures the sound itself only while its Level is "not a number", but PipeWire turns every Level it is
@@ -226,11 +256,13 @@ fn pipewire_module(e: &Endpoint, c: &Chain) -> String {
     // an app's equalizer is not tied to a device: it plays on into the default one
     let smart = if is_app(e) { String::new() } else { format!("filter.smart = true filter.smart.name = \"audiodeck-{name}\" filter.smart.target = {{ node.name = \"{}\" }}", e.id) };
     let label = if is_app(e) { format!("{} equalizer", e.name) } else { e.name.clone() }.replace(['"', '\\'], "");
+    // noise cancellation knows voices at 48 kHz only
+    let rate = if noise { "      audio.rate = 48000\n" } else { "" };
     let (cap, play) = match e.dir {
         Dir::Out => (format!("node.name = \"effect_input.audiodeck-{name}\" media.class = Audio/Sink {smart}"), format!("node.name = \"effect_output.audiodeck-{name}\" node.passive = true")),
         Dir::In => (format!("node.name = \"effect_input.audiodeck-{name}\" node.passive = true"), format!("node.name = \"effect_output.audiodeck-{name}\" media.class = Audio/Source {smart}")),
     };
-    format!("  {{ name = libpipewire-module-filter-chain\n    args = {{\n      node.description = \"AudioDeck · {label}\"\n      media.name = \"AudioDeck · {label}\"\n      filter.graph = {{\n        nodes = [\n          {}\n        ]\n        links = [\n{links}        ]\n        inputs = [ {} ]\n        outputs = [ {} ]\n      }}\n      audio.channels = {}\n      audio.position = {layout}\n      capture.props = {{ {cap} }}\n      playback.props = {{ {play} }}\n    }}\n  }}\n",
+    format!("  {{ name = libpipewire-module-filter-chain\n    args = {{\n      node.description = \"AudioDeck · {label}\"\n      media.name = \"AudioDeck · {label}\"\n      filter.graph = {{\n        nodes = [\n          {}\n        ]\n        links = [\n{links}        ]\n        inputs = [ {} ]\n        outputs = [ {} ]\n      }}\n{rate}      audio.channels = {}\n      audio.position = {layout}\n      capture.props = {{ {cap} }}\n      playback.props = {{ {play} }}\n    }}\n  }}\n",
         nodes.join("\n          "), ins.join(" "), outs.join(" "), names.len())
 }
 
@@ -386,7 +418,7 @@ mod imp {
             let (begin, mut started) = (Instant::now(), None::<Instant>);
             while begin.elapsed() < Duration::from_secs(8) {
                 if !running() && started.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
-                    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                    let exe = crate::profile::program().map_err(|e| e.to_string())?;
                     let mut c = Command::new(exe);
                     c.arg("--effects").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
                     unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::setsid(); Ok(()) }); }
@@ -607,6 +639,35 @@ mod tests {
 }
 
 #[cfg(test)]
+mod noise_tests {
+    use super::*;
+    #[test]
+    fn only_while_it_is_on() {
+        for dir in [Dir::In, Dir::Out] {
+            let e = tests::ep(dir);
+            let off = pipewire_config(&[(&e, &Chain { on: true, ..Default::default() })]);
+            assert!(!off.contains("ladspa") && !off.contains("audio.rate"));
+            let on = Chain { on: true, noise: 80.0, ..Default::default() };
+            let t = pipewire_config(&[(&e, &on)]);
+            for n in 0..2 {
+                assert!(t.contains(&format!("name = noise_{n} plugin")) && t.contains(&format!("output = \"noise_{n}:Out\"")) && t.contains(&format!("input = \"noise_{n}:In\"")));
+            }
+            assert!(t.contains("\"Strength\" = 0.800") && t.contains("audio.rate = 48000"));
+            assert_eq!(t.matches('{').count(), t.matches('}').count());
+            // on or off needs new filters, how much doesn't
+            assert_ne!(on.shape(), Chain { noise: 0.0, ..on.clone() }.shape());
+            assert_eq!(on.shape(), Chain { noise: 50.0, ..on.clone() }.shape());
+        }
+    }
+    #[test]
+    fn a_subwoofer_only_waits() {
+        let c = controls(&Chain { noise: 100.0, ..Default::default() }, Dir::Out, &["Front left".into(), "Subwoofer".into()]);
+        let at = |k: &str| c.iter().find(|x| x.0 == k).unwrap().1;
+        assert_eq!((at("noise_0:Strength"), at("noise_1:Strength")), (1.0, 0.0));
+    }
+}
+
+#[cfg(test)]
 mod live {
     /// Writes a config with expert bands and the room to OUT, for trying with `pipewire -c`.
     #[test]
@@ -621,6 +682,16 @@ mod live {
         c.spots.insert("Front left".into(), Spot { x: -1.0, y: 1.0 });
         c.spots.insert("Front right".into(), Spot { x: 2.0, y: 2.0 });
         std::fs::write(std::env::var("OUT").unwrap(), pipewire_config(&[(&e, &c)])).unwrap();
+    }
+    /// Writes a config with noise cancellation to OUT, for a microphone or (DIR=out) an output.
+    #[test]
+    #[ignore]
+    fn noise_config() {
+        use super::*;
+        let out = std::env::var("DIR").is_ok_and(|d| d == "out");
+        let mut e = tests::ep(if out { Dir::Out } else { Dir::In });
+        e.id = if out { "audiodeck-test-sink" } else { "audiodeck-test-mic" }.into();
+        std::fs::write(std::env::var("OUT").unwrap(), pipewire_config(&[(&e, &Chain { on: true, noise: 100.0, ..Default::default() })])).unwrap();
     }
     /// Writes a microphone's config with the noise gate at -40 dB to OUT.
     #[test]

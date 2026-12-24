@@ -16,6 +16,8 @@ pub struct Jack {
     pub kind: String,
     /// left, right or mono; empty for stereo.
     pub channel: String,
+    /// The device's own value that tells whether something is plugged in, see `SocketDef`.
+    pub sense: String,
 }
 
 /// The kinds of socket a device can have: id and name. A device may have any mix of them. Jacks come in sizes (`SIZES`).
@@ -66,12 +68,12 @@ fn rgb(name: &str) -> Option<[u8; 3]> { COLORS.iter().find(|c| c.0.eq_ignore_asc
 
 const PLACES: [(&str, &str); 3] = [("front", "Front panel"), ("back", "Back panel"), ("side", "Side")];
 impl SocketDef {
-    pub fn jack(&self) -> Jack { Jack { name: self.name.clone(), place: PLACES.iter().find(|p| p.0 == self.place).map_or(String::new(), |p| p.1.into()), color: rgb(&self.color), plugged: None, out: self.out, digital: self.digital, kind: self.kind.clone(), channel: self.channel.clone() } }
+    pub fn jack(&self) -> Jack { Jack { name: self.name.clone(), place: PLACES.iter().find(|p| p.0 == self.place).map_or(String::new(), |p| p.1.into()), color: rgb(&self.color), plugged: None, out: self.out, digital: self.digital, kind: self.kind.clone(), channel: self.channel.clone(), sense: self.sense.clone() } }
 }
 impl Jack {
     /// As it is written in a profile.
     pub fn define(&self) -> SocketDef {
-        SocketDef { name: self.name.clone(), place: PLACES.iter().find(|p| p.1 == self.place).map_or(String::new(), |p| p.0.into()), color: self.color.and_then(|c| COLORS.iter().find(|x| x.1 == c)).map_or(String::new(), |c| c.0.into()), out: self.out, digital: self.digital, kind: self.kind.clone(), channel: self.channel.clone() }
+        SocketDef { name: self.name.clone(), place: PLACES.iter().find(|p| p.1 == self.place).map_or(String::new(), |p| p.0.into()), color: self.color.and_then(|c| COLORS.iter().find(|x| x.1 == c)).map_or(String::new(), |c| c.0.into()), out: self.out, digital: self.digital, kind: self.kind.clone(), channel: self.channel.clone(), sense: self.sense.clone() }
     }
 }
 

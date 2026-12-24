@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds everything people download, into dist/:  ./package.sh [flatpak] [store] [zip]
+# Builds everything people download, into dist/:  ./package.sh [flatpak] [appimage] [store] [zip] [setup]
 set -euo pipefail
 cd "$(dirname "$0")"
 # the version is the time of the build: year.month.day.hour.minute
@@ -24,16 +24,39 @@ flatpak() {
   "${b[@]}" --user --force-clean --disable-rofiles-fuse --state-dir="$c/flatpak-state" --repo="$c/flatpak-repo" "$c/flatpak-app" "packaging/flatpak/$id.yml"
   # the runtime is fetched from Flathub when the file is installed
   command flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo "$c/flatpak-repo" "dist/AudioDeck-$V.flatpak" "$id"
-  rm -rf "$c/flatpak-app"
+  cp -r "$c/flatpak-app/files" "$W/files"; rm -rf "$c/flatpak-app"
+}
+
+appimage() { # the program from the Flatpak as one file that runs without installing; it uses the computer's own PipeWire
+  [ -d "$W/files" ] || flatpak
+  local id=org.audiodeck.AudioDeck d="$W/AppDir" f="$W/files" out="dist/AudioDeck-$V-x86_64.AppImage"
+  # the official start program, MIT licence
+  local r="${XDG_CACHE_HOME:-$HOME/.cache}/audiodeck-build/appimage-runtime-20251108" sum=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+  [ -f "$r" ] || curl -fsSL -o "$r" https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+  echo "$sum  $r" | sha256sum -c --quiet || { rm -f "$r"; exit 1; }
+  install -Dm755 "$f/bin/audiodeck" "$d/usr/bin/audiodeck"
+  install -Dm644 "$f/lib/audiodeck/noise.so" "$d/usr/lib/audiodeck/noise.so"
+  install -Dm644 "$f/share/licenses/rnnoise/COPYING" "$d/usr/share/licenses/rnnoise/COPYING"
+  mkdir -p "$d/usr/share/audiodeck"; cp -r "$f/share/audiodeck/profiles" "$d/usr/share/audiodeck/"
+  install -Dm644 "packaging/flatpak/$id.metainfo.xml" "$d/usr/share/metainfo/$id.appdata.xml"
+  install -Dm644 packaging/flatpak/icon.svg "$d/usr/share/icons/hicolor/scalable/apps/$id.svg"
+  install -Dm644 -t "$d/usr/share/licenses/audiodeck" LICENSE assets/fonts/Inter-LICENSE.txt assets/fonts/MDI-LICENSE.txt
+  install -Dm644 "packaging/flatpak/$id.desktop" "$d/$id.desktop"
+  cp packaging/flatpak/icon.svg "$d/$id.svg"; ln -s "$id.svg" "$d/.DirIcon"; ln -s usr/bin/audiodeck "$d/AppRun"
+  chmod -R u+rwX,go+rX "$d"
+  mksquashfs "$d" "$W/image" -comp zstd -Xcompression-level 22 -b 1M -root-owned -noappend -no-xattrs -quiet -no-progress
+  cat "$r" "$W/image" > "$out"; chmod 755 "$out"
 }
 
 exe() { # AudioDeck.exe with its profiles and licences, in $1
+  [ -d "$W/exe" ] && { mkdir -p "$1"; cp -r "$W/exe/." "$1/"; return; }
   # crt-static: the program must not need libunwind.dll, which Windows doesn't have
   RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static" ./build.sh build --release --target x86_64-pc-windows-gnullvm
   local x="$T/x86_64-pc-windows-gnullvm/release/audiodeck.exe"
   ! grep -qa 'libunwind\.dll' "$x" || { echo "error: AudioDeck.exe needs libunwind.dll" >&2; exit 1; }
   ! grep -qa "$HOME/" "$x" || { echo "error: AudioDeck.exe contains this PC's folder names" >&2; exit 1; }
   mkdir -p "$1"; cp "$x" "$1/AudioDeck.exe"; cp -r profiles "$1/"; extras "$1"
+  cp -r "$1" "$W/exe"
 }
 
 store() { # the package for the Microsoft Store
@@ -45,6 +68,13 @@ zip() { # the plain program, to try without the Store
   exe "$W/zip/AudioDeck"
   rm -f "dist/AudioDeck-$V-windows-x64.zip"
   (cd "$W/zip" && python3 -m zipfile -c out.zip AudioDeck) && mv "$W/zip/out.zip" "dist/AudioDeck-$V-windows-x64.zip"
+}
+
+setup() { # the normal installer; needs NSIS (package nsis, or unpacked in ~/.cache/audiodeck-build/nsis)
+  local n="${XDG_CACHE_HOME:-$HOME/.cache}/audiodeck-build/nsis/usr" y m d h i
+  if [ -x "$n/bin/makensis" ]; then export NSISDIR="$n/share/nsis" PATH="$n/bin:$PATH"; fi
+  exe "$W/setup"; IFS=. read -r y m d h i <<< "$V"
+  makensis -V2 -WX "-DVERSION=$V" "-DNUMBERS=$y.$((10#$m$d)).$((10#$h$i)).0" "-DFILES=$W/setup" "-DICON=$PWD/assets/icon.ico" "-DOUT=$PWD/dist/AudioDeck-$V-setup.exe" packaging/windows/setup.nsi
 }
 
 for x in "$@"; do "$x"; done

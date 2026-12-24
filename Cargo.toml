@@ -27,7 +27,8 @@ log = { version = "0.4", default-features = false, features = ["release_max_leve
 tracing = { version = "0.1", default-features = false, features = ["release_max_level_off"] }
 
 [build-dependencies]
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# packs the fonts tighter than flate2, which unpacks them; only runs while building
+zopfli = { version = "0.8", default-features = false, features = ["std", "zlib"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -47,6 +48,12 @@ windows = { version = "0.62", features = [
 [profile.dev]
 # Line numbers in crash reports, but no full debugger data: keeps the build folder small.
 debug = "line-tables-only"
+
+# build.rs packs the fonts: slow without this
+[profile.dev.package.zopfli]
+opt-level = 3
+[profile.release.package.zopfli]
+opt-level = 3
 
 # as small as possible; it costs no measurable processor time
 [profile.release]

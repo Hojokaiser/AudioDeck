@@ -86,7 +86,7 @@ AUDIODECK_PROFILES=~/src/audiodeck-profiles audiodeck
 
 This decides what the **Headphones** picture offers. The example is a headset whose microphone comes off, so it can never be in-ear. Anything can be plugged into a sound card or an amplifier, so those offer all three. Without these lines AudioDeck guesses from the device's name.
 
-A socket is `{ "name": "Headphones", "place": "front", "color": "green", "out": true, "digital": false }`; only the name is required. Without `sockets` AudioDeck shows what the computer finds.
+A socket is `{ "name": "Headphones", "place": "front", "color": "green", "out": true, "digital": false }`; only the name is required. If the device tells whether something is plugged in, add `"sense": "NameOfAnOnOffValue"`. Without `sockets` AudioDeck shows what the computer finds.
 
 All of this can be clicked together in the app: **Edit**, then **What is this device?**
 

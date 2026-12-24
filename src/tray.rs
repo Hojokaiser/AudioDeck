@@ -33,7 +33,7 @@ pub fn set(want: bool) {
 pub fn ensure() { if on() && !running() { start(); } }
 
 fn start() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = crate::profile::program() else { return };
     let mut c = Command::new(exe);
     c.arg("--tray").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
@@ -44,7 +44,7 @@ fn start() {
 /// Opens the window, unless it is open already.
 fn open_window() {
     if window_lock().is_none() { return; }
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = crate::profile::program() else { return };
     let mut c = Command::new(exe);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
@@ -67,8 +67,8 @@ pub fn run() -> i32 {
 /// `audiodeck --background`, what the computer starts at login: the effects (if on) and the tray icon (if on).
 pub fn background() -> i32 {
     #[cfg(target_os = "linux")]
-    if crate::effects::wanted() {
-        if let Ok(exe) = std::env::current_exe() {
+    if crate::effects::flatpak() && crate::effects::wanted() { // elsewhere systemd starts them
+        if let Ok(exe) = crate::profile::program() {
             let mut c = Command::new(exe);
             c.arg("--effects").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::setsid(); Ok(()) }); }
@@ -87,7 +87,7 @@ pub fn started_by_windows() -> bool { windows_tray::started_at_login() }
 pub fn autostart() {
     #[cfg(target_os = "linux")]
     {
-        let want = on() || crate::effects::wanted();
+        let want = on() || (crate::effects::flatpak() && crate::effects::wanted());
         std::thread::spawn(move || if let Err(e) = linux::login_start(want) { eprintln!("start at login: {e}"); });
     }
     #[cfg(windows)]
@@ -107,7 +107,7 @@ mod linux {
                 .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).unwrap_or_default();
             let f = home.join("autostart/org.audiodeck.AudioDeck.desktop");
             if on {
-                let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "audiodeck".into());
+                let exe = crate::profile::program().map(|p| p.display().to_string()).unwrap_or_else(|_| "audiodeck".into());
                 let _ = std::fs::create_dir_all(f.parent().unwrap_or(&home));
                 let _ = std::fs::write(&f, format!("[Desktop Entry]\nType=Application\nName=AudioDeck\nExec=\"{exe}\" --background\nIcon=org.audiodeck.AudioDeck\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"));
             } else { let _ = std::fs::remove_file(&f); }
@@ -261,7 +261,7 @@ mod windows_tray {
             let mut h = HKEY::default();
             if RegOpenKeyExW(HKEY_CURRENT_USER, key, None, KEY_SET_VALUE, &mut h).is_err() { return; }
             if on {
-                let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+                let exe = crate::profile::program().map(|p| p.display().to_string()).unwrap_or_default();
                 let v: Vec<u16> = format!("\"{exe}\" --background").encode_utf16().chain([0]).collect();
                 let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
                 let _ = RegSetValueExW(h, w!("AudioDeck"), None, REG_SZ, Some(bytes));

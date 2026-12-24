@@ -37,7 +37,7 @@ pub struct Catalog {
 const BUILT_IN: [(&str, &str, &str); 16] = [
     ("@sound/default", "@speakers", "Listen on"), ("@sound/out", "@speakers", "Output"), ("@speakers/setup", "@speakers", "Speaker setup"), ("@speakers/sockets", "@speakers", "Sockets"), ("@sound/mode", "@speakers", "Linux profile"), ("@sound/windows", "@speakers", "Windows"),
     ("@record/talk", "@mixer", "Talk into"), ("@sound/in", "@mixer", "Input"), ("@record/sockets", "@mixer", "Sockets"), ("@speakers/hear", "@mixer", "Hear yourself"),
-    ("@effects/switch", "@effects", "Effects on or off"), ("@effects/mic", "@effects", "Microphone"), ("@effects/eq", "@effects", "Equalizer"), ("@effects/tone", "@effects", "Tone and level"),
+    ("@effects/switch", "@effects", "Effects on or off"), ("@effects/mic", "@effects", "Noise"), ("@effects/eq", "@effects", "Equalizer"), ("@effects/tone", "@effects", "Tone and level"),
     ("@mixer/heard", "@mixer", "Playback"), ("@mixer/recorded", "@mixer", "Recording"),
 ];
 /// The lists that hold the order of the output and of the input sockets.
@@ -379,7 +379,7 @@ impl App {
             "@speakers/sockets" => self.jacks_of(&d).iter().any(|j| j.out) || (self.edit.on && has(Dir::Out)), "@record/sockets" => self.jacks_of(&d).iter().any(|j| !j.out) || (self.edit.on && (has(Dir::In) || self.can_record(&d))),
             "@speakers/hear" => !b.own.is_empty() || !self.hear_controls(&d).is_empty(),
             "@mixer/heard" | "@mixer/recorded" => true,
-            "@effects/mic" => self.fx == Support::Yes && self.fx_now().is_some_and(|x| x.0.dir == Dir::In),
+            "@effects/mic" => self.fx == Support::Yes && self.fx_now().is_some_and(|x| x.0.dir == Dir::In || crate::effects::can_cancel_noise()),
             _ => self.fx == Support::Yes && (has(Dir::Out) || has(Dir::In)),
         }
     }

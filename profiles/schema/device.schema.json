@@ -102,6 +102,10 @@
           "digital": {
             "type": "boolean",
             "description": "Optical, coaxial or HDMI."
+          },
+          "sense": {
+            "type": "string",
+            "description": "Name of an on/off value that tells whether something is plugged in."
           }
         }
       }

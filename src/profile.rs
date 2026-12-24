@@ -58,6 +58,8 @@ pub struct SocketDef {
     #[serde(skip_serializing_if = "String::is_empty")] pub kind: String,
     /// What it carries alone: left, right or mono. Empty: stereo or several channels.
     #[serde(skip_serializing_if = "String::is_empty")] pub channel: String,
+    /// The on/off value of the device that says whether something is plugged in.
+    #[serde(skip_serializing_if = "String::is_empty")] pub sense: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -252,6 +254,16 @@ pub fn data_dir() -> PathBuf {
 /// For files that other programs read or write too.
 #[cfg(windows)]
 pub fn shared_temp() -> PathBuf { store_dir().map_or_else(std::env::temp_dir, |d| d.join("TempState")) }
+/// The file to start AudioDeck with. An AppImage is unpacked only while it runs, so that is the AppImage, not the program inside.
+pub fn program() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    if let (Some(image), Some(dir)) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+        // the names can also come from another AppImage that started us
+        if !dir.is_empty() && exe.starts_with(&dir) && Path::new(&image).is_file() { return Ok(image.into()); }
+    }
+    Ok(exe)
+}
 pub fn user_root() -> PathBuf { data_dir().join("profiles") }
 
 /// AUDIODECK_BUNDLED, else next to the program, else the Linux install location, else the source checkout.
@@ -393,6 +405,7 @@ pub fn validate(p: &Profile, icon_ok: impl Fn(&str) -> bool) -> Vec<String> {
         if s.name.trim().is_empty() { err!("device.json: a socket has no name"); }
         if !["", "front", "back", "side"].contains(&s.place.as_str()) { err!("device.json: socket \"{}\": unknown place \"{}\" (use front, back or side)", s.name, s.place); }
         if !s.color.is_empty() && !crate::jacks::COLORS.iter().any(|c| c.0 == s.color) { err!("device.json: socket \"{}\": unknown color \"{}\"", s.name, s.color); }
+        if !s.sense.is_empty() && !p.values.contains_key(&s.sense) { err!("device.json: socket \"{}\": senses with \"{}\", which isn't in values", s.name, s.sense); }
     }
     for (os, t) in &p.transports {
         if !["linux", "windows", "any"].contains(&os.as_str()) { err!("transports: unknown key \"{os}\" (use linux, windows or any)"); }
@@ -413,7 +426,7 @@ pub fn validate(p: &Profile, icon_ok: impl Fn(&str) -> bool) -> Vec<String> {
             }
         }
         if v.kind == "enum" && v.control.is_none() && v.options.as_ref().is_none_or(|o| o.is_empty()) { err!("values.{name}: enum needs \"options\""); }
-        if v.set.is_none() && v.control.is_none() { warn!("values.{name}: no \"set\" command or ALSA \"control\", so it can't be changed"); }
+        if v.set.is_none() && v.control.is_none() && !p.sockets.iter().flatten().any(|s| s.sense == *name) { warn!("values.{name}: no \"set\" command or ALSA \"control\", so it can't be changed"); }
     }
     for img in p.image.iter().chain(p.variants.iter().filter_map(|v| v.image.as_ref())) {
         if p.resolve(img).is_none() { warn!("image \"{img}\" not found"); }

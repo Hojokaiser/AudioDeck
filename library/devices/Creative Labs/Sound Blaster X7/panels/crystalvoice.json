@@ -7,7 +7,7 @@
     { "title": "Clean up", "style": "card", "controls": [
       { "type": "toggle", "label": "Acoustic Echo Cancellation", "icon": "Repeat", "bind": "CvEchoCancel",
         "description": "Stops your speakers' sound from coming back through the microphone" },
-      { "type": "toggle", "label": "Noise Reduction", "icon": "VolumeOff", "bind": "CvNoiseReduction",
+      { "type": "effect", "label": "Noise Reduction", "icon": "VolumeOff", "toggle": "CvNoiseReduction", "level": "CvNoiseLevel",
         "description": "Removes steady background noise such as fans" },
       { "type": "effect", "label": "Smart Volume", "icon": "VolumeHigh", "description": "Keeps your voice at an even level",
         "toggle": "CvSmartVolume", "level": "CvSmartVolumeLevel" } ] },
@@ -17,7 +17,10 @@
       { "type": "slider", "label": "Focus angle", "icon": "AngleAcute", "bind": "CvFocusAngle", "min": 20, "max": 180, "step": 5, "unit": "°",
         "description": "How wide the pick-up zone is" } ] },
     { "title": "Effects", "style": "card", "controls": [
-      { "type": "toggle", "label": "Voice FX", "icon": "Robot", "bind": "CvFx", "description": "Changes how your voice sounds" },
-      { "type": "toggle", "label": "Mic EQ", "icon": "Equalizer", "bind": "CvMicEq", "description": "Equalizer on the microphone signal" } ] }
+      { "type": "toggle", "label": "Voice FX", "icon": "Robot", "bind": "CvFx", "description": "Changes how your voice sounds" } ] },
+    { "title": "Microphone equalizer", "style": "card", "controls": [
+      { "type": "eq", "label": "Microphone equalizer", "enable": "CvMicEq", "range": 12, "height": 280,
+        "bands": ["CvMic31", "CvMic62", "CvMic125", "CvMic250", "CvMic500", "CvMic1k", "CvMic2k", "CvMic4k"],
+        "bandLabels": ["31", "62", "125", "250", "500", "1k", "2k", "4k"] } ] }
   ]
 }

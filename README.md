@@ -12,7 +12,7 @@ One control panel for every sound card, on Linux and Windows. No more separate a
 
 - **Volume & setup:** a mixing desk with a fader for the volume and for each speaker, mute, speaker test, default device, which socket to use, quality and delay.
 - **Speakers & sockets:** a picture of your room. Click speakers to go from stereo to 7.1, play a test sound on each one and set its level. Below it, every socket in its real colour, showing what is plugged in if the card has sensors. Headsets and headphones get their own picture (over-ear, headset or in-ear, or a photo of yours); click a side to test it.
-- **Equalizer & effects:** 10 bands, bass and clarity for outputs; noise gate and rumble filter for microphones.
+- **Equalizer & effects:** 10 bands, bass and clarity for outputs; noise cancellation for microphones, for what you hear and for single apps; noise gate and rumble filter for microphones.
 - **Hardware mixer:** every control the card's driver offers, as a mixing desk with vertical faders and readable names (Linux).
 - **Apps:** volume for each program and, on Linux, which device it plays on.
 - **One theme for the whole app**, whichever card you open.
@@ -31,7 +31,9 @@ To add yours, press **Share…** on **My devices**: AudioDeck saves the file and
 
 **Linux:** `flatpak install --user ./AudioDeck-….flatpak`, then start AudioDeck from your apps. The equalizer is included; it needs PipeWire, which current distributions have.
 
-**Windows 10 and 11:** unpack the `.zip` and start `AudioDeck.exe`. Windows may warn that it doesn't know the program, because it isn't signed. The equalizer needs the free [Equalizer APO](https://sourceforge.net/projects/equalizerapo/); AudioDeck tells you when it is missing.
+**Linux without Flatpak:** make the `.AppImage` executable (file properties, or `chmod +x`) and open it. It needs a distribution from about 2024 or newer (glibc 2.39), and uses its PipeWire.
+
+**Windows 10 and 11:** run `AudioDeck-…-setup.exe`. It needs no administrator, and you remove AudioDeck again in Windows' list of installed apps. To use it without installing, unpack the `.zip` and start `AudioDeck.exe`. Windows may warn that it doesn't know the program, because it isn't signed. The equalizer needs the free [Equalizer APO](https://sourceforge.net/projects/equalizerapo/); AudioDeck tells you when it is missing.
 
 The Windows version compiles but hasn't been tried on a Windows PC yet. Please report what doesn't work.
 
@@ -42,10 +44,10 @@ The Windows version compiles but hasn't been tried on a Windows PC yet. Please r
 | Speaker layouts | those the driver lists | those the driver accepts |
 | What is plugged in | built-in cards and HDMI; most USB devices don't report it | cards whose driver reports it |
 | Equalizer | built in | with Equalizer APO |
-| Noise gate | yes | no |
+| Noise cancellation, noise gate | yes | no |
 | Features of the Sound Blaster X7 | after a one-time permission | yes |
 
-The X7 itself has no plug sensor that a computer can read: its USB description says so for each of its connectors. AudioDeck lists its sockets without a state.
+The X7 tells what is plugged into its front sockets (headphones and microphone). Its back sockets have no sensor, so AudioDeck lists them without a state.
 
 ## Build
 
@@ -53,4 +55,4 @@ The X7 itself has no plug sensor that a computer can read: its USB description s
 
 ## Licences
 
-AudioDeck: MIT. Fonts included: [Inter](assets/fonts/Inter-LICENSE.txt) (OFL) and [Material Design Icons](assets/fonts/MDI-LICENSE.txt).
+AudioDeck: MIT. Fonts included: [Inter](assets/fonts/Inter-LICENSE.txt) (OFL) and [Material Design Icons](assets/fonts/MDI-LICENSE.txt). Noise cancellation on Linux: [RNNoise](https://github.com/xiph/rnnoise) (BSD).

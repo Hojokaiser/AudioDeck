@@ -95,6 +95,17 @@ impl HidLink {
         }
         Ok(None)
     }
+    /// What the device said by itself since the last look: a button on it was pressed, or something was plugged in.
+    pub fn told(&self) -> Result<Vec<Vec<u8>>, String> {
+        let mut all = vec![];
+        while all.len() < 256 && let Some(r) = self.hid.recv(Duration::ZERO)? { all.push(r); }
+        Ok(all)
+    }
+    /// The value in such a message, if it is about this setting.
+    pub fn meant(&self, v: &ValueDef, r: &[u8]) -> Option<Val> {
+        let reply = self.commands.get(v.get.as_ref()?)?.reply.as_ref()?;
+        template::find(reply, r, &args(v, None), false).flatten().map(|raw| from_raw(v, raw))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,7 +132,7 @@ impl Session {
     pub fn open(device: &Device, values: IndexMap<String, ValueDef>, wake: impl Fn() + Send + 'static) -> Session {
         let (tx, rx) = channel();
         let (etx, events) = channel();
-        let mut w = Worker { device: device.clone(), values, out: etx, wake: Box::new(wake), hid: None, #[cfg(target_os = "linux")] alsa: None, seen: HashMap::new(), kept: HashMap::new(), failed: None, jacks: None };
+        let mut w = Worker { device: device.clone(), values, out: etx, wake: Box::new(wake), hid: None, #[cfg(target_os = "linux")] alsa: None, seen: HashMap::new(), kept: HashMap::new(), failed: None, jacks: None, told: HashMap::new() };
         std::thread::Builder::new().name("device".into()).spawn(move || w.run(rx)).expect("thread");
         let s = Session { tx, events };
         s.refresh();
@@ -143,6 +154,8 @@ struct Worker {
     kept: HashMap<String, Val>,
     failed: Option<String>,
     jacks: Option<Vec<crate::jacks::Jack>>,
+    /// The device's own settings as last read.
+    told: HashMap<String, Val>,
 }
 
 impl Worker {
@@ -167,7 +180,7 @@ impl Worker {
                     if read { self.read_all(); }
                 }
                 // other programs change the mixer too: keep up (cheap, no hardware traffic)
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => self.read_mixer(),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => { self.read_mixer(); self.listen(); }
                 Err(_) => return,
             }
         }
@@ -197,7 +210,7 @@ impl Worker {
             let Some(link) = &self.hid else { break };
             asked += 1;
             match link.read(&v) {
-                Ok(Some(x)) => { got += 1; self.send(Event::Value(n, x)); }
+                Ok(Some(x)) => { got += 1; self.told.insert(n.clone(), x.clone()); self.send(Event::Value(n, x)); }
                 // a silent device would otherwise block for a second per setting
                 Ok(None) => if got == 0 && asked >= 3 { break },
                 Err(e) => { self.failed = Some(e); self.hid = None; break; }
@@ -209,6 +222,14 @@ impl Worker {
             None => Status::Ready,
         };
         self.send(Event::Status(st));
+    }
+
+    /// Follow changes made on the device itself. Costs nothing while it is silent. A press can change more than the device says, so then everything is read once.
+    fn listen(&mut self) {
+        let Some(link) = &self.hid else { return };
+        let Ok(all) = link.told() else { return }; // unplugged: the device list notices
+        let news = all.iter().any(|r| self.values.iter().any(|(n, v)| link.meant(v, r).is_some_and(|x| self.told.get(n).is_some_and(|old| !old.same(&x)))));
+        if news { self.read_all(); }
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -250,6 +271,7 @@ impl Worker {
             return;
         }
         if self.hid.is_none() { self.open(); }
+        self.told.insert(name.into(), value.clone());
         let Some(link) = &self.hid else {
             if let Some(e) = self.failed.clone() { self.send(Event::Failed(e)); }
             return;

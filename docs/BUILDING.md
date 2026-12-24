@@ -15,6 +15,8 @@ cargo run -- --help        # command-line tools
 ```sh
 ./package.sh               # everything, into dist/
 ./package.sh flatpak       # AudioDeck-….flatpak
+./package.sh appimage      # AudioDeck-….AppImage, from the same build as the Flatpak
+./package.sh setup         # the Windows installer; needs NSIS
 ./package.sh store         # the package for the Microsoft Store
 ./package.sh zip           # .zip with AudioDeck.exe, to try without the Store
 ```

@@ -19,6 +19,8 @@
       { "type": "toggle", "label": "Centre speaker above the screen", "icon": "MonitorSpeaker", "bind": "CenterAboveScreen",
         "description": "Turn on if your centre speaker sits above rather than below the screen" } ] },
     { "title": "Bass management", "when": { "bind": "Output", "is": "Speakers" }, "style": "card", "controls": [
+      { "type": "segmented", "label": "Front speakers", "icon": "Speaker", "bind": "FrontSize", "options": [ { "label": "Full range" }, { "label": "Small" } ],
+        "description": "Full range: they play the deep bass themselves. Small: bass redirection sends it to the subwoofer" },
       { "type": "toggle", "label": "Bass redirection", "icon": "ArrowDecision", "bind": "BassRedirection",
         "description": "Sends low frequencies from small speakers to the subwoofer" },
       { "type": "slider", "label": "Crossover frequency", "icon": "SineWave", "bind": "SpeakerCrossover", "min": 40, "max": 250, "step": 10, "unit": "Hz",

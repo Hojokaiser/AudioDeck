@@ -668,7 +668,7 @@ impl App {
             _ => {
                 if !c.on { ui.multiply_opacity(0.6); }
                 match id {
-                    "@effects/mic" => self.mic_effects(ui, &mut c),
+                    "@effects/mic" => self.noise_effects(ui, &mut c, &e),
                     "@effects/eq" => { self.head(ui, id, "Equalizer", None); w::card(ui, &p, |ui| self.equalizer(ui, &mut c, &key, &e)); }
                     _ => {
                         self.head(ui, id, if out { "Tone and level" } else { "Level" }, None);
@@ -696,13 +696,21 @@ impl App {
         }
     }
 
-    fn mic_effects(&mut self, ui: &mut Ui, c: &mut Chain) {
+    fn noise_effects(&mut self, ui: &mut Ui, c: &mut Chain, e: &Endpoint) {
         let p = self.pal.clone();
-        self.head(ui, "@effects/mic", "Microphone", None);
+        let mic = e.dir == Dir::In;
+        self.head(ui, "@effects/mic", "Noise", None);
         w::card(ui, &p, |ui| {
             // off values, what they start with, and what they do
-            let mut list = vec![("SineWave", "Cut rumble", "Removes desk bumps, wind and hum below your voice", "Hz", Range { min: 40.0, max: 250.0, step: 5.0 }, 0.0, 90.0, &mut c.low_cut)];
-            if cfg!(target_os = "linux") { list.insert(0, ("MicrophoneOff", "Noise gate", "Silence when you aren't talking: no fan, keyboard or room noise. The level is how loud you must be to be heard.", "dB", Range { min: -70.0, max: -20.0, step: 1.0 }, -90.0, -45.0, &mut c.gate)); }
+            let mut list = vec![];
+            if effects::can_cancel_noise() {
+                let about = if mic { "Takes fans, keyboards and street noise out while you talk, so others hear only your voice." }
+                    else if effects::is_app(e) { "Takes the noise around voices out of this app, for calls and videos. Not for music: it loses detail." }
+                    else { "Takes the noise around voices out of what you hear, for calls and videos. Music loses detail: pick only your call app under \"Equalizer for\"." };
+                list.push(("AccountVoice", "Noise cancellation", about, "%", Range { min: 10.0, max: 100.0, step: 5.0 }, 0.0, 90.0, &mut c.noise));
+            }
+            if mic { list.push(("SineWave", "Cut rumble", "Removes desk bumps, wind and hum below your voice", "Hz", Range { min: 40.0, max: 250.0, step: 5.0 }, 0.0, 90.0, &mut c.low_cut)); }
+            if mic && cfg!(target_os = "linux") { list.insert(list.len() - 1, ("MicrophoneOff", "Noise gate", "Silence when you aren't talking: no fan, keyboard or room noise. The level is how loud you must be to be heard.", "dB", Range { min: -70.0, max: -20.0, step: 1.0 }, -90.0, -45.0, &mut c.gate)); }
             let texts: Vec<_> = list.iter().map(|x| (x.0, x.1, x.2)).collect();
             // sliders have room for the explanation themselves
             let both = p.look != Look::Slider;

@@ -152,7 +152,7 @@ fn jacks(d: &IMMDevice, name: &str, dir: Dir, unplugged: bool) -> Vec<Jack> {
                 let what = if n == 1 || dir == Dir::In { name.to_string() } else { match j.ChannelMapping { 0x3 => "Front speakers", 0xC => "Centre and subwoofer", 0x30 => "Rear speakers", 0x600 => "Side speakers", _ => name }.to_string() };
                 let c = j.Color; // 0x00RRGGBB, 0 when unknown
                 v.push(Jack { name: what, place: if front { "Front panel".into() } else if back { "Back panel".into() } else { String::new() }, color: (c != 0).then_some([(c >> 16) as u8, (c >> 8) as u8, c as u8]),
-                    plugged: (senses || !there).then_some(there), out: dir == Dir::Out, digital: hdmi || j.ConnectionType == eConnTypeOptical || j.ConnectionType == eConnTypeOtherDigital, kind: if hdmi { "hdmi".into() } else { String::new() }, channel: String::new() });
+                    plugged: (senses || !there).then_some(there), out: dir == Dir::Out, digital: hdmi || j.ConnectionType == eConnTypeOptical || j.ConnectionType == eConnTypeOtherDigital, kind: if hdmi { "hdmi".into() } else { String::new() }, channel: String::new(), ..Default::default() });
             }
             if !v.is_empty() { break; }
         }
