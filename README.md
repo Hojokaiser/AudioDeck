@@ -13,6 +13,8 @@ One control panel for every sound card, on Linux and Windows. No more separate a
 - **Volume & setup:** a mixing desk with a fader for the volume and for each speaker, mute, speaker test, default device, which socket to use, quality and delay.
 - **Speakers & sockets:** a picture of your room. Click speakers to go from stereo to 7.1, play a test sound on each one and set its level. Below it, every socket in its real colour, showing what is plugged in if the card has sensors. Headsets and headphones get their own picture (over-ear, headset or in-ear, or a photo of yours); click a side to test it.
 - **Equalizer & effects:** 10 bands, bass and clarity for outputs; noise cancellation for microphones, for what you hear and for single apps; noise gate and rumble filter for microphones.
+- **Virtual 7.1:** eight speakers around you through any headphones, placed on a floor plan (Linux).
+- **Quality per device:** bit depth and sample rate of each output and input.
 - **Hardware mixer:** every control the card's driver offers, as a mixing desk with vertical faders and readable names (Linux).
 - **Apps:** volume for each program and, on Linux, which device it plays on.
 - **One theme for the whole app**, whichever card you open.
@@ -45,6 +47,7 @@ The Windows version compiles but hasn't been tried on a Windows PC yet. Please r
 | What is plugged in | built-in cards and HDMI; most USB devices don't report it | cards whose driver reports it |
 | Equalizer | built in | with Equalizer APO |
 | Noise cancellation, noise gate | yes | no |
+| Virtual 7.1 for headphones | yes | no |
 | Features of the Sound Blaster X7 | after a one-time permission | yes |
 
 The X7 tells what is plugged into its front sockets (headphones and microphone). Its back sockets have no sensor, so AudioDeck lists them without a state.
@@ -55,4 +58,4 @@ The X7 tells what is plugged into its front sockets (headphones and microphone).
 
 ## Licences
 
-AudioDeck: MIT. Fonts included: [Inter](assets/fonts/Inter-LICENSE.txt) (OFL) and [Material Design Icons](assets/fonts/MDI-LICENSE.txt). Noise cancellation on Linux: [RNNoise](https://github.com/xiph/rnnoise) (BSD).
+AudioDeck: MIT. Fonts included: [Inter](assets/fonts/Inter-LICENSE.txt) (OFL) and [Material Design Icons](assets/fonts/MDI-LICENSE.txt). Noise cancellation on Linux: [RNNoise](https://github.com/xiph/rnnoise) (BSD). Virtual 7.1: [KEMAR measurements](https://sound.media.mit.edu/resources/KEMAR.html) by Bill Gardner and Keith Martin, MIT Media Lab, free to use when they are named.

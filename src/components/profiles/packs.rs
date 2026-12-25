@@ -37,7 +37,11 @@ pub struct PackInfo {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct PackIndex { pub format: u32, #[serde(skip_serializing_if = "Option::is_none")] pub name: Option<String>, pub packs: Vec<PackInfo> }
+pub struct PackIndex {
+    pub format: u32, #[serde(skip_serializing_if = "Option::is_none")] pub name: Option<String>, pub packs: Vec<PackInfo>,
+    /// Newer parts of AudioDeck itself, see components/mod.rs.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub components: Vec<crate::components::Offer>,
+}
 
 impl PackInfo { pub fn suits(&self, d: &Detected) -> bool { self.matches.iter().any(|r| score(r, d) > 0) } }
 
@@ -65,24 +69,27 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
 }
 pub fn fetch_index(url: &str) -> Result<PackIndex, String> { serde_json::from_slice(&fetch(url)?).map_err(|e| e.to_string()) }
 
-/// Download, verify and install a pack.
-pub fn install(pack: &PackInfo, index_url: &str) -> Result<String, String> {
-    let url = if pack.url.contains("://") { pack.url.clone() } else { format!("{}/{}", index_url.rsplit_once('/').map_or(index_url, |x| x.0), pack.url) };
+/// Gets a file named in an index, whose address may be relative to it, and checks that it arrived as it was published.
+pub fn download(url: &str, sha256: &str, index_url: &str, title: &str) -> Result<Vec<u8>, String> {
+    let url = if url.contains("://") { url.to_string() } else { format!("{}/{}", index_url.rsplit_once('/').map_or(index_url, |x| x.0), url) };
     let bytes = fetch(&url)?;
-    if !hex(&Sha256::digest(&bytes)).eq_ignore_ascii_case(&pack.sha256) { return Err(format!("the download of {} is damaged or was changed, so it wasn't installed", pack.title)); }
-    install_zip(&bytes, Some(&pack.id))
+    if !sha(&bytes).eq_ignore_ascii_case(sha256) { return Err(format!("the download of {title} is damaged or was changed, so it wasn't installed")); }
+    Ok(bytes)
 }
-fn hex(b: &[u8]) -> String { b.iter().map(|b| format!("{b:02x}")).collect() }
+/// Download, verify and install a pack.
+pub fn install(pack: &PackInfo, index_url: &str) -> Result<String, String> { install_zip(&download(&pack.url, &pack.sha256, index_url, &pack.title)?, Some(&pack.id)) }
+pub fn sha(b: &[u8]) -> String { Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect() }
 
-pub fn install_zip(bytes: &[u8], id: Option<&str>) -> Result<String, String> {
+fn names(z: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<Vec<String>, String> {
+    (0..z.len()).map(|i| z.by_index(i).map(|f| String::from_utf8_lossy(f.name_raw()).replace('\\', "/"))).collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+/// The files below `prefix`, by their path from there. Only data files, and none that would land somewhere else.
+pub fn unpack(bytes: &[u8], prefix: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut z = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
-    let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).map(|f| String::from_utf8_lossy(f.name_raw()).replace('\\', "/"))).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
-    let (at, main) = names.iter().enumerate().filter(|(_, n)| n.rsplit('/').next() == Some("device.json")).min_by_key(|(_, n)| n.len()).ok_or("the zip has no device.json")?;
-    let prefix = main.strip_suffix("device.json").unwrap().to_string(); // allow a top-level folder inside the zip
     let mut files = vec![];
     let mut total = 0;
-    for (i, name) in names.iter().enumerate() {
-        let Some(rel) = name.strip_prefix(&prefix) else { continue };
+    for (i, name) in names(&mut z)?.iter().enumerate() {
+        let Some(rel) = name.strip_prefix(prefix) else { continue };
         if rel.is_empty() || rel.ends_with('/') { continue; }
         if !allowed(Path::new(rel)) { return Err(format!("packs may only contain data files; \"{rel}\" is not allowed")); }
         if rel.split('/').any(|p| p.is_empty() || clean(p, "") != p) { return Err(format!("unsafe path in the zip: {rel}")); }
@@ -90,25 +97,38 @@ pub fn install_zip(bytes: &[u8], id: Option<&str>) -> Result<String, String> {
         z.by_index(i).map_err(|e| e.to_string())?.take(MAX_PACK).read_to_end(&mut data).map_err(|e| e.to_string())?;
         total += data.len() as u64;
         if total > MAX_PACK { return Err("the zip is too big for a profile".into()); }
-        files.push((i, rel.to_string(), data));
+        files.push((rel.to_string(), data));
     }
-    let device = parse_profile(&String::from_utf8_lossy(&files.iter().find(|f| f.0 == at).unwrap().2)).map_err(|e| format!("device.json: {e}"))?;
-    let id = id.map(String::from).unwrap_or_else(|| pack_id(&device));
-    let target = device_dir(&id)?;
-    let staging = target.with_extension("installing");
+    Ok(files)
+}
+/// Writes the files beside the folder first, so it is never half there.
+pub fn replace_folder(target: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
+    let staging = target.with_extension("installing");
     let _ = std::fs::remove_dir_all(&staging);
-    for (_, rel, data) in files {
+    for (rel, data) in files {
         let f = staging.join(rel);
         std::fs::create_dir_all(f.parent().unwrap()).and_then(|_| std::fs::write(&f, data)).map_err(io)?;
     }
+    if target.exists() { std::fs::remove_dir_all(target).map_err(io)?; }
+    std::fs::rename(&staging, target).map_err(io)
+}
+
+pub fn install_zip(bytes: &[u8], id: Option<&str>) -> Result<String, String> {
+    let all = names(&mut zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?)?;
+    let main = all.iter().filter(|n| n.rsplit('/').next() == Some("device.json")).min_by_key(|n| n.len()).ok_or("the zip has no device.json")?;
+    let files = unpack(bytes, main.strip_suffix("device.json").unwrap())?; // allow a top-level folder inside the zip
+    let device = parse_profile(&String::from_utf8_lossy(&files.iter().find(|f| f.0 == "device.json").unwrap().1)).map_err(|e| format!("device.json: {e}"))?;
+    let id = id.map(String::from).unwrap_or_else(|| pack_id(&device));
+    let target = device_dir(&id)?;
+    let io = |e: std::io::Error| e.to_string();
     if target.exists() {
         // the old one may hold settings the person taught it themself, so it is kept outside the library
         let old = target.strip_prefix(user_root()).map(|r| data_dir().join("replaced").join(r)).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_dir_all(&old);
         std::fs::create_dir_all(old.parent().unwrap()).and_then(|_| std::fs::rename(&target, &old)).map_err(io)?;
     }
-    std::fs::rename(&staging, &target).map_err(io)?;
+    replace_folder(&target, &files)?;
     Ok(id)
 }
 
@@ -122,14 +142,20 @@ pub fn export_zip(p: &Profile) -> Result<Vec<u8>, String> { zip_up(p, true) }
 /// Only what the device can do, without how somebody arranged it.
 pub fn hardware_zip(p: &Profile) -> Result<Vec<u8>, String> { zip_up(p, false) }
 fn zip_up(p: &Profile, layout: bool) -> Result<Vec<u8>, String> {
+    let mut files = read_folder(&p.folder)?;
+    if !layout { files.retain(|f| f.0 != "layout.json"); }
+    zip_files(files)
+}
+pub fn read_folder(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut files = vec![];
-    walk(&p.folder, &mut files);
-    if !layout { files.retain(|f| *f != p.folder.join("layout.json")); }
+    walk(dir, &mut files);
+    files.into_iter().map(|f| Ok((f.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(&f).map_err(|e| e.to_string())?))).collect()
+}
+pub fn zip_files(files: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, String> {
     let mut z = zip::ZipWriter::new(Cursor::new(vec![]));
-    for f in files {
-        let rel = f.strip_prefix(&p.folder).unwrap().to_string_lossy().replace('\\', "/");
-        z.start_file(rel, zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;
-        z.write_all(&std::fs::read(&f).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    for (name, data) in files {
+        z.start_file(name, zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;
+        z.write_all(&data).map_err(|e| e.to_string())?;
     }
     Ok(z.finish().map_err(|e| e.to_string())?.into_inner())
 }
@@ -141,13 +167,13 @@ pub fn make_index(root: &Path, out: &Path, name: Option<String>) -> Result<PackI
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let lib = Library::only(root.into());
     if let Some(e) = lib.errors.first() { return Err(e.clone()); }
-    let mut index = PackIndex { format: 1, name, packs: vec![] };
+    let mut index = PackIndex { format: 1, name, packs: vec![], components: vec![] };
     for p in &lib.profiles {
         if p.id != pack_id(p) { return Err(format!("the folder {} must be called {}", p.id, pack_id(p))); }
         let file = p.id.replace('/', "_").replace(' ', "-") + ".zip";
         let bytes = export_zip(p)?;
         std::fs::write(out.join(&file), &bytes).map_err(|e| e.to_string())?;
-        index.packs.push(PackInfo { id: p.id.clone(), title: p.title(), version: p.version.clone(), description: p.description.clone(), authors: p.authors.clone(), matches: p.matches.clone(), url: file, sha256: hex(&Sha256::digest(&bytes)), size: bytes.len() as u64 });
+        index.packs.push(PackInfo { id: p.id.clone(), title: p.title(), version: p.version.clone(), description: p.description.clone(), authors: p.authors.clone(), matches: p.matches.clone(), url: file, sha256: sha(&bytes), size: bytes.len() as u64 });
     }
     save_json(&out.join("index.json"), &index)?;
     Ok(index)
@@ -283,7 +309,7 @@ mod tests {
         let index = make_index(&Path::new(env!("CARGO_MANIFEST_DIR")).join("library"), &out, None).unwrap();
         let x7 = index.packs.iter().find(|p| p.id == "Creative Labs/Sound Blaster X7").unwrap();
         let bytes = std::fs::read(out.join(&x7.url)).unwrap();
-        assert_eq!(hex(&Sha256::digest(&bytes)), x7.sha256);
+        assert_eq!(sha(&bytes), x7.sha256);
         assert!(x7.suits(&Detected { bus: "usb-hid".into(), vid: Some("041E".into()), pid: Some("323A".into()), interface: Some(4), ..Default::default() }));
         let names: Vec<String> = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap().file_names().map(|n| n.unwrap().to_string()).collect();
         assert!(names.contains(&"device.json".to_string()) && names.iter().any(|n| n.starts_with("panels/")));

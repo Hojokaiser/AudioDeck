@@ -1,11 +1,40 @@
-//! Colours, fonts and skins (profiles/skins/<id>/skin.json).
+//! The theme engine: colours, shapes and backgrounds of the whole app. The themes are folders (profiles/skins/<id>/skin.json);
+//! what they leave out, and the ready colours in Settings, are in themes.json.
+
+mod color;
+mod fonts;
+mod images;
+pub use color::*;
+pub use fonts::*;
+pub use images::Images;
 
 use crate::profile::load_json;
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, TextureHandle};
+use eframe::egui::{self, Color32, FontId};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Accent { pub name: String, pub color: String }
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Themes {
+    pub corner_radius: f32,
+    /// The ready colours in Settings.
+    pub accents: Vec<Accent>,
+    /// What a theme gets for every colour it doesn't name.
+    pub colors: HashMap<String, String>,
+}
+static DATA: super::Data<Themes> = super::Data::new("themes");
+static BUILT_IN: LazyLock<Themes> = LazyLock::new(|| super::parse(super::get("themes").built_in).expect("themes.json"));
+pub fn data() -> Arc<Themes> { DATA.get() }
+pub fn forget() { DATA.forget(); }
+pub fn check(text: &str) -> Result<(), String> {
+    let t: Themes = super::parse(text)?;
+    if t.accents.is_empty() || t.accents.len() > 8 { return Err("there must be 1 to 8 ready colours".into()); }
+    match t.colors.values().chain(t.accents.iter().map(|a| &a.color)).find(|c| parse_color(c).is_none()) { Some(c) => Err(format!("\"{c}\" isn't a colour")), None => Ok(()) }
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -71,33 +100,6 @@ pub struct Palette {
     pub hero: Color32, pub hero_end: Color32, pub hero_stroke: Color32, pub plot: Color32, pub grid: Color32, pub good: Color32, pub bad: Color32,
 }
 
-pub fn parse_color(s: &str) -> Option<Color32> {
-    let h = s.strip_prefix('#')?;
-    if !h.is_ascii() { return None; }
-    let n = u32::from_str_radix(h, 16).ok()?;
-    let [x, r, g, b] = n.to_be_bytes();
-    match h.len() { 6 => Some(Color32::from_rgb(r, g, b)), 8 => Some(Color32::from_rgba_unmultiplied(r, g, b, x)), _ => None }
-}
-
-/// Hue, saturation and value, each 0–1.
-fn hsv(c: Color32) -> [f32; 3] {
-    let [r, g, b] = [c.r(), c.g(), c.b()].map(|x| x as f32 / 255.0);
-    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
-    let d = hi - lo;
-    let h = if d <= 0.0 { 0.0 } else if hi == r { ((g - b) / d).rem_euclid(6.0) } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
-    [h / 6.0, if hi > 0.0 { d / hi } else { 0.0 }, hi]
-}
-fn rgb([h, s, v]: [f32; 3]) -> Color32 {
-    let f = |n: f32| { let k = (n + h.rem_euclid(1.0) * 6.0) % 6.0; ((v - v * s.clamp(0.0, 1.0) * k.min(4.0 - k).clamp(0.0, 1.0)).clamp(0.0, 1.0) * 255.0).round() as u8 };
-    Color32::from_rgb(f(5.0), f(3.0), f(1.0))
-}
-/// How bright a colour looks, 0–1.
-fn light(c: Color32) -> f32 { let l = |x: u8| { let x = x as f32 / 255.0; if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) } }; 0.2126 * l(c.r()) + 0.7152 * l(c.g()) + 0.0722 * l(c.b()) }
-fn contrast(a: Color32, b: Color32) -> f32 { let (a, b) = (light(a), light(b)); (a.max(b) + 0.05) / (a.min(b) + 0.05) }
-/// The strongest form of a colour, to paint grey art with.
-pub fn vivid(c: Color32) -> Color32 { let [h, s, _] = hsv(c); rgb([h, s, 1.0]) }
-pub fn hex(c: Color32) -> String { format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()) }
-
 impl Palette {
     /// With the look and size the user gave one thing.
     pub fn styled(&self, s: &crate::layout::Style) -> Palette {
@@ -119,14 +121,15 @@ impl Palette {
         self.on_accent = if contrast(a, Color32::WHITE) >= 2.4 { Color32::WHITE } else { Color32::from_rgb(0x14, 0x15, 0x18) };
     }
     pub fn new(s: &Skin) -> Palette {
-        let c = |k: &str, d: &str| s.colors.get(k).and_then(|v| parse_color(v)).or_else(|| parse_color(d)).unwrap();
+        let d = data();
+        let c = |k: &str| [&s.colors, &d.colors, &BUILT_IN.colors].iter().find_map(|m| parse_color(m.get(k)?)).unwrap_or(Color32::GRAY);
         Palette {
-            dark: s.theme.eq_ignore_ascii_case("dark"), radius: s.corner_radius.unwrap_or(12.0).clamp(0.0, 30.0), look: Look::default(), tick: false, scale: 1.0,
-            bg: c("background", "#EEF0F3"), rail: c("sidebar", "#FFFFFF"), card: c("card", "#FFFFFF"), card_hover: c("cardHover", "#F7F8FA"), stroke: c("stroke", "#E2E5EA"),
-            track: c("track", "#D9DDE3"), hover: c("hover", "#F3F4F7"), selected: c("selected", "#FFF0E5"), control: c("control", "#F1F2F5"), control_hover: c("controlHover", "#E7E9EE"),
-            text: c("text", "#1D2026"), text2: c("text2", "#5B6170"), text3: c("text3", "#7A8090"), a: c("accentA", "#F26A1B"), b: c("accentB", "#FF9B42"), on_accent: c("onAccent", "#FFFFFF"),
-            hero: c("hero", "#FFF2E8"), hero_end: c("heroEnd", "#FFFFFF"), hero_stroke: c("heroStroke", "#FAD9C2"), plot: c("plot", "#F8F9FB"), grid: c("grid", "#E9ECF0"),
-            good: c("good", "#1FA855"), bad: c("bad", "#E5484D"),
+            dark: s.theme.eq_ignore_ascii_case("dark"), radius: s.corner_radius.unwrap_or(d.corner_radius).clamp(0.0, 30.0), look: Look::default(), tick: false, scale: 1.0,
+            bg: c("background"), rail: c("sidebar"), card: c("card"), card_hover: c("cardHover"), stroke: c("stroke"),
+            track: c("track"), hover: c("hover"), selected: c("selected"), control: c("control"), control_hover: c("controlHover"),
+            text: c("text"), text2: c("text2"), text3: c("text3"), a: c("accentA"), b: c("accentB"), on_accent: c("onAccent"),
+            hero: c("hero"), hero_end: c("heroEnd"), hero_stroke: c("heroStroke"), plot: c("plot"), grid: c("grid"),
+            good: c("good"), bad: c("bad"),
         }
     }
 
@@ -157,61 +160,6 @@ impl Palette {
             st.text_styles = [(egui::TextStyle::Body, body(13.5)), (egui::TextStyle::Button, body(13.5)), (egui::TextStyle::Small, body(12.0)), (egui::TextStyle::Heading, semi(20.0)), (egui::TextStyle::Monospace, FontId::monospace(12.5))].into();
         });
     }
-}
-
-pub fn body(s: f32) -> FontId { FontId::new(s, FontFamily::Proportional) }
-pub fn semi(s: f32) -> FontId { FontId::new(s, FontFamily::Name("semi".into())) }
-pub fn bold(s: f32) -> FontId { FontId::new(s, FontFamily::Name("bold".into())) }
-pub fn icon_font(s: f32) -> FontId { FontId::new(s, FontFamily::Name("mdi".into())) }
-
-pub fn install_fonts(ctx: &egui::Context) {
-    let mut f = FontDefinitions::default();
-    for (n, d) in [("inter", crate::packed!("Inter-Regular.ttf")), ("semi", crate::packed!("Inter-SemiBold.ttf")), ("bold", crate::packed!("Inter-Bold.ttf")), ("mdi", crate::packed!("mdi.ttf"))] {
-        f.font_data.insert(n.into(), Arc::new(FontData::from_owned(d)));
-    }
-    let fallback = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    for (fam, n) in [(FontFamily::Proportional, "inter"), (FontFamily::Name("semi".into()), "semi"), (FontFamily::Name("bold".into()), "bold"), (FontFamily::Name("mdi".into()), "mdi")] {
-        f.families.insert(fam, std::iter::once(n.to_string()).chain(fallback.iter().cloned()).collect());
-    }
-    ctx.set_fonts(f);
-}
-
-/// Pictures from profile folders, loaded once and again when the file changes.
-#[derive(Default)]
-pub struct Images { cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Option<TextureHandle>)>, built_in: HashMap<String, TextureHandle> }
-
-impl Images {
-    pub fn get(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
-        if let Some((_, t)) = self.cache.get(path) { return t.clone(); }
-        let load = || {
-            let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
-            let img = if img.width().max(img.height()) > 1600 { img.thumbnail(1600, 1600) } else { img }.to_rgba8();
-            let size = [img.width() as usize, img.height() as usize];
-            let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-            Some(ctx.load_texture(path.to_string_lossy(), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), opts))
-        };
-        let t = load();
-        self.cache.insert(path.into(), (std::fs::metadata(path).and_then(|m| m.modified()).ok(), t.clone()));
-        t
-    }
-    /// A style's art without its colour, to be painted in any other.
-    pub fn grey(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
-        let key = path.to_string_lossy();
-        // read only once: this is asked for every time the window is drawn
-        let file = if self.built_in.contains_key(&*key) { vec![] } else { std::fs::read(path).ok()? };
-        self.built_in(ctx, &key, &file, |i| for p in i.pixels_mut() { let v = p.0[0].max(p.0[1]).max(p.0[2]); p.0 = [v, v, v, p.0[3]]; })
-    }
-    /// A picture that is part of the program, changed by `edit` once.
-    pub fn built_in(&mut self, ctx: &egui::Context, key: &str, file: &[u8], edit: impl FnOnce(&mut image::RgbaImage)) -> Option<TextureHandle> {
-        if let Some(t) = self.built_in.get(key) { return Some(t.clone()); }
-        let mut img = image::load_from_memory(file).ok()?.to_rgba8();
-        edit(&mut img);
-        let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-        let t = ctx.load_texture(key, egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts);
-        self.built_in.insert(key.into(), t.clone());
-        Some(t)
-    }
-    pub fn forget_changed(&mut self) { self.cache.retain(|p, (m, _)| std::fs::metadata(p).and_then(|x| x.modified()).ok() == *m); }
 }
 
 #[cfg(test)]

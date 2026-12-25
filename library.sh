@@ -18,6 +18,7 @@ build() {
   rm -rf "$OUT"
   deck --validate library/devices
   deck --make-index library "$OUT" "AudioDeck library"
+  deck --make-components "$OUT"
 }
 publish() {
   build

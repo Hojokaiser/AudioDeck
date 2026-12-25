@@ -288,7 +288,9 @@ pub struct Library {
 
 impl Library {
     pub fn load(bundled: PathBuf) -> Library {
-        let mut roots = vec![("bundled".into(), bundled), ("user".into(), user_root())];
+        let mut roots = vec![("bundled".into(), bundled)];
+        roots.extend(crate::components::roots());
+        roots.push(("user".into(), user_root()));
         if let Some(d) = std::env::var_os("AUDIODECK_PROFILES").filter(|s| !s.is_empty()) { roots.push(("dev".into(), d.into())); }
         Library::from(roots)
     }

@@ -1,0 +1,12 @@
+// What noise cancellation can change without a new AudioDeck. Raise "version" (the time of the change) with every edit.
+{
+  "version": "2026.12.24.22.58",
+  "needs": "2026.12.24.22.58",
+  "cancel": { "start": 90, "min": 10, "max": 100, "step": 5 },
+  "rumble": { "start": 90, "min": 40, "max": 250, "step": 5 },
+  "gate": { "start": -45, "min": -70, "max": -20, "step": 1 },
+  "gateClosesAt": 0.7,
+  "gateAttack": 0.005,
+  "gateHold": 0.15,
+  "gateRelease": 0.1
+}

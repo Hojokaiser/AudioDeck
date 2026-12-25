@@ -12,6 +12,7 @@ finish-args:
   - --device=all               # sound cards: /dev/snd and /dev/hidraw*
   - --socket=pulseaudio
   - --filesystem=xdg-run/pipewire-0
+  - --filesystem=xdg-config/wireplumber/wireplumber.conf.d:create   # the quality picked for each device
   - --talk-name=org.kde.StatusNotifierWatcher   # the tray icon
   - --system-talk-name=org.freedesktop.systemd1   # "Give permission" for USB devices; systemd asks for the password every time
 modules:

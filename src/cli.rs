@@ -20,6 +20,8 @@ pub const HELP: &str = "AudioDeck: one control panel for every sound card
   audiodeck --library                    list the shared profiles
   audiodeck --install <name or file.zip> download a shared profile, or install a file
   audiodeck --make-index <root> <out>    build zips and index.json from a profiles folder
+  audiodeck --make-components <out>      add the updates for the equalizer, themes and other parts to it
+  audiodeck --update                     get newer parts from the library
   audiodeck --check-capture <file> [id]  which profile setting each packet of a decoded recording belongs to
   audiodeck --learn <file.pcap> <vid> <pid> [from to]";
 
@@ -145,6 +147,12 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             println!("Installed {id}");
         }
         "--make-index" if rest.len() >= 2 => { let i = packs::make_index(Path::new(rest[0]), Path::new(rest[1]), rest.get(2).map(|s| s.to_string()))?; println!("{} packs written to {}", i.packs.len(), rest[1]); }
+        "--make-components" if !rest.is_empty() => for o in crate::components::make_packs(Path::new(rest[0]))? { println!("{:34} {}", o.id, o.version); },
+        "--update" => {
+            let v = crate::components::update(&packs::library())?;
+            println!("{}", if v.is_empty() { "Everything is up to date".into() } else { v.join("\n") });
+            for c in &crate::components::ALL { let (v, new) = c.version(); println!("{:34} {v}{}", c.name, if new { " (updated)" } else { "" }); }
+        }
         "--learn" if rest.len() >= 3 => {
             let b = std::fs::read(rest[0]).map_err(|e| e.to_string())?;
             let all = learn::read_pcap(&b, rest[1], rest[2])?;

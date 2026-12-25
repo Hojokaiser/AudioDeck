@@ -7,6 +7,7 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")] #[path = "linux.rs"] mod backend;
 #[cfg(windows)] #[path = "windows.rs"] mod backend;
+#[cfg(target_os = "linux")] mod formats;
 pub mod meter;
 pub mod record;
 pub mod spectrum;
@@ -171,14 +172,16 @@ pub fn test_tone(e: &Endpoint, channel: usize) -> Result<(), String> {
     let sub = e.channels.get(channel).is_some_and(|c| c.0 == "Subwoofer");
     backend::test_tone(e, channel, if sub { 55.0 } else { 440.0 })
 }
-/// Two soft beeps, 0.9 s. `t` in seconds.
+/// Three soft beeps, then silence so the last one isn't cut off. `t` in seconds.
 fn tone(t: f32, freq: f32) -> f32 {
+    if t >= BEEPS * 0.45 { return 0.0; }
     let u = t % 0.45;
     let env = (u / 0.02).min(1.0) * ((0.32 - u) / 0.12).clamp(0.0, 1.0);
     let x = std::f32::consts::TAU * freq * t;
     0.25 * env * (x.sin() + 0.3 * (2.0 * x).sin())
 }
-const TONE_SECONDS: f32 = 0.95;
+const BEEPS: f32 = 3.0;
+const TONE_SECONDS: f32 = BEEPS * 0.45 + 0.1;
 
 /// One-off snapshot for the command line.
 pub fn snapshot() -> Result<State, String> { backend::Backend::new(|| {})?.snapshot() }
@@ -186,6 +189,16 @@ pub fn snapshot() -> Result<State, String> { backend::Backend::new(|| {})?.snaps
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_beep_is_whole() {
+        let v: Vec<f32> = (0..(TONE_SECONDS * 1000.0) as usize).map(|ms| (0..48).map(|i| tone(ms as f32 / 1000.0 + i as f32 / 48000.0, 440.0).abs()).fold(0.0, f32::max)).collect();
+        let on: Vec<bool> = v.iter().map(|x| *x > 0.02).collect();
+        let starts = on.windows(2).filter(|w| !w[0] && w[1]).count();
+        let long: Vec<usize> = on.split(|x| !x).filter(|x| !x.is_empty()).map(|x| x.len()).collect();
+        assert_eq!((starts, long.len()), (3, 3));
+        assert!(long.iter().all(|x| *x > 280), "{long:?}");
+        assert!(v[v.len() - 100..].iter().all(|x| *x < 0.001));
+    }
     #[test]
     fn scaling_keeps_balance() {
         let e = Endpoint { id: String::new(), name: String::new(), card: String::new(), dir: Dir::Out, channels: vec![("L".into(), 0.8), ("R".into(), 0.4)], muted: false, default: false,

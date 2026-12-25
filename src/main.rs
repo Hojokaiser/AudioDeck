@@ -7,6 +7,7 @@ mod alsa;
 mod app;
 mod cast;
 mod cli;
+mod components;
 mod detect;
 mod effects;
 mod hid;
@@ -16,17 +17,16 @@ mod layout;
 mod learn;
 mod mixer;
 mod net;
-mod packs;
-mod profile;
+mod picture;
 #[cfg(target_os = "linux")]
 mod routes;
 mod session;
 mod speakers;
 mod system;
-mod template;
 mod tray;
 mod ui;
 
+use components::profiles::{packs, profile, template};
 use session::Val;
 
 fn main() {

@@ -1,0 +1,35 @@
+// What themes share. Raise "version" (the time of the change) with every edit here or in profiles/skins.
+{
+  "version": "2026.12.24.22.58",
+  "needs": "2026.12.24.22.58",
+  "cornerRadius": 12,
+  "accents": [
+    { "name": "Red", "color": "#E4002B" }, { "name": "Orange", "color": "#F26A1B" }, { "name": "Gold", "color": "#E0A526" }, { "name": "Green", "color": "#22B15A" },
+    { "name": "Teal", "color": "#14B8A6" }, { "name": "Blue", "color": "#2B7BFF" }, { "name": "Purple", "color": "#8B5CF6" }, { "name": "Pink", "color": "#EC4899" }
+  ],
+  "colors": {
+    "background": "#EEF0F3",
+    "sidebar": "#FFFFFF",
+    "card": "#FFFFFF",
+    "cardHover": "#F7F8FA",
+    "stroke": "#E2E5EA",
+    "track": "#D9DDE3",
+    "hover": "#F3F4F7",
+    "selected": "#FFF0E5",
+    "control": "#F1F2F5",
+    "controlHover": "#E7E9EE",
+    "text": "#1D2026",
+    "text2": "#5B6170",
+    "text3": "#7A8090",
+    "accentA": "#F26A1B",
+    "accentB": "#FF9B42",
+    "onAccent": "#FFFFFF",
+    "hero": "#FFF2E8",
+    "heroEnd": "#FFFFFF",
+    "heroStroke": "#FAD9C2",
+    "plot": "#F8F9FB",
+    "grid": "#E9ECF0",
+    "good": "#1FA855",
+    "bad": "#E5484D"
+  }
+}

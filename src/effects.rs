@@ -2,62 +2,13 @@
 //! Linux: a PipeWire filter placed in front of the card (WirePlumber "smart filter", so the card stays the
 //! default device and keeps its own volume). Windows: Equalizer APO, if it is installed.
 
+use crate::components::noise;
+pub use crate::components::equalizer::band::{BANDS, Band, Filter};
 use crate::system::{Dir, Endpoint};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-pub const BANDS: [f32; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
-pub const BAND_LABELS: [&str; 10] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
-
-/// The shape of one equalizer band.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Filter { #[default] Peak, LowShelf, HighShelf, LowPass, HighPass, Notch, BandPass }
-impl Filter {
-    pub const ALL: [Filter; 7] = [Filter::Peak, Filter::LowShelf, Filter::HighShelf, Filter::LowPass, Filter::HighPass, Filter::Notch, Filter::BandPass];
-    pub fn name(self) -> &'static str {
-        match self { Filter::Peak => "Bell", Filter::LowShelf => "Low shelf", Filter::HighShelf => "High shelf", Filter::LowPass => "Low pass", Filter::HighPass => "High pass", Filter::Notch => "Notch", Filter::BandPass => "Band pass" }
-    }
-    fn pipewire(self) -> &'static str {
-        match self { Filter::Peak => "bq_peaking", Filter::LowShelf => "bq_lowshelf", Filter::HighShelf => "bq_highshelf", Filter::LowPass => "bq_lowpass", Filter::HighPass => "bq_highpass", Filter::Notch => "bq_notch", Filter::BandPass => "bq_bandpass" }
-    }
-    fn apo(self) -> &'static str { match self { Filter::Peak => "PK", Filter::LowShelf => "LSC", Filter::HighShelf => "HSC", Filter::LowPass => "LPQ", Filter::HighPass => "HPQ", Filter::Notch => "NO", Filter::BandPass => "BP" } }
-    /// Whether the band has a gain: the others only cut.
-    pub fn gain(self) -> bool { matches!(self, Filter::Peak | Filter::LowShelf | Filter::HighShelf) }
-}
-
-/// One band of the expert equalizer.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Band { pub on: bool, pub filter: Filter, pub freq: f32, pub gain: f32, pub q: f32 }
-impl Default for Band { fn default() -> Self { Band { on: true, filter: Filter::Peak, freq: 1000.0, gain: 0.0, q: 1.0 } } }
-impl Band {
-    /// What the band does at a frequency, in dB (the standard "cookbook" filters at 48 kHz, as PipeWire and Equalizer APO make them).
-    pub fn response(&self, f: f32) -> f32 {
-        if !self.on { return 0.0; }
-        let rate = 48000.0f64;
-        let w0 = 2.0 * std::f64::consts::PI * (self.freq as f64).clamp(10.0, 23000.0) / rate;
-        let (cs, sn) = (w0.cos(), w0.sin());
-        let alpha = sn / (2.0 * (self.q as f64).max(0.05));
-        let a = 10f64.powf(self.gain as f64 / 40.0);
-        let sa = 2.0 * a.sqrt() * alpha;
-        let (b0, b1, b2, a0, a1, a2) = match self.filter {
-            Filter::Peak => (1.0 + alpha * a, -2.0 * cs, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * cs, 1.0 - alpha / a),
-            Filter::LowShelf => (a * ((a + 1.0) - (a - 1.0) * cs + sa), 2.0 * a * ((a - 1.0) - (a + 1.0) * cs), a * ((a + 1.0) - (a - 1.0) * cs - sa), (a + 1.0) + (a - 1.0) * cs + sa, -2.0 * ((a - 1.0) + (a + 1.0) * cs), (a + 1.0) + (a - 1.0) * cs - sa),
-            Filter::HighShelf => (a * ((a + 1.0) + (a - 1.0) * cs + sa), -2.0 * a * ((a - 1.0) + (a + 1.0) * cs), a * ((a + 1.0) + (a - 1.0) * cs - sa), (a + 1.0) - (a - 1.0) * cs + sa, 2.0 * ((a - 1.0) - (a + 1.0) * cs), (a + 1.0) - (a - 1.0) * cs - sa),
-            Filter::LowPass => ((1.0 - cs) / 2.0, 1.0 - cs, (1.0 - cs) / 2.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
-            Filter::HighPass => ((1.0 + cs) / 2.0, -(1.0 + cs), (1.0 + cs) / 2.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
-            Filter::Notch => (1.0, -2.0 * cs, 1.0, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
-            Filter::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
-        };
-        let w = 2.0 * std::f64::consts::PI * f as f64 / rate;
-        let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
-        let num = (b0 + b1 * c1 + b2 * c2).powi(2) + (b1 * s1 + b2 * s2).powi(2);
-        let den = (a0 + a1 * c1 + a2 * c2).powi(2) + (a1 * s1 + a2 * s2).powi(2);
-        (10.0 * (num / den).max(1e-12).log10()) as f32
-    }
-}
 
 /// Where a speaker stands, in metres from the listener: x to the right, y to the front.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -128,24 +79,8 @@ impl Chain {
 pub type Chains = BTreeMap<String, Chain>;
 
 /// The speaker mode is the last part of a PipeWire name ("….analog-stereo"); effects belong to the card, so leave it out.
-pub fn key(e: &Endpoint) -> String {
-    let base = if e.id.starts_with("alsa_") { e.id.rsplit_once('.').map_or(&*e.id, |x| x.0) } else { &e.id };
-    base.to_string()
-}
-
-pub const PRESETS: &[(&str, [f32; 10])] = &[
-    ("Flat", [0.0; 10]),
-    ("Bass boost", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-    ("Treble boost", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 3.0, 4.5, 5.5]),
-    ("Loudness", [5.0, 4.0, 1.5, 0.0, -1.0, -1.0, 0.0, 1.5, 3.5, 4.0]),
-    ("Rock", [4.5, 3.5, 2.0, 0.0, -1.0, -0.5, 1.0, 2.5, 3.5, 3.5]),
-    ("Electronic", [5.0, 4.5, 2.0, 0.0, -2.0, 1.0, 0.0, 1.5, 4.0, 4.5]),
-    ("Jazz", [3.0, 2.0, 1.0, 1.5, -1.0, -1.0, 0.0, 1.0, 2.5, 3.0]),
-    ("Classical", [3.0, 2.5, 1.5, 1.0, -0.5, -0.5, 0.0, 1.5, 2.5, 3.0]),
-    ("Voices", [-3.0, -2.5, -1.0, 1.0, 3.0, 3.5, 3.0, 1.5, 0.0, -1.5]),
-    ("Footsteps", [-4.0, -3.0, -1.0, 0.0, 1.0, 3.0, 5.0, 5.5, 4.0, 1.0]),
-    ("Late night", [-4.0, -3.0, -1.0, 0.5, 2.0, 2.5, 2.0, 1.0, 0.0, -1.0]),
-];
+pub fn key(e: &Endpoint) -> String { key_of(&e.id).to_string() }
+fn key_of(id: &str) -> &str { if id.starts_with("alsa_") { id.rsplit_once('.').map_or(id, |x| x.0) } else { id } }
 
 /// An equalizer for one app (Linux): a stand-in output, or input, that the app's sound goes through on its way to the
 /// default device, so the device's own equalizer still follows. Its key is "app.out.<app>" or "app.in.<app>".
@@ -162,30 +97,10 @@ pub fn app_endpoint(key: &str) -> Option<Endpoint> {
 pub fn app_node(e: &Endpoint) -> String { format!("{}.audiodeck-{}", if e.dir == Dir::Out { "effect_input" } else { "effect_output" }, slug(&key(e))) }
 /// How the effects of an endpoint are called in the sound server.
 #[cfg(target_os = "linux")]
-pub fn tag(e: &Endpoint) -> String { format!("audiodeck-{}", slug(&key(e))) }
+pub fn tag(e: &Endpoint) -> String { tag_of(&e.id) }
+pub fn tag_of(id: &str) -> String { format!("audiodeck-{}", slug(key_of(id))) }
 fn slug(key: &str) -> String { key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect() }
 fn lin(db: f32) -> f32 { 10f32.powf(db / 20.0) }
-
-/// The noise cancellation the Flatpak and the AppImage bring, see packaging/flatpak/noise. It is made for voices: music loses detail in it.
-fn noise_lib() -> Option<&'static str> {
-    const FLATPAK: &str = "/app/lib/audiodeck/noise.so";
-    if cfg!(test) { return Some(FLATPAK); }
-    if !cfg!(target_os = "linux") { return None; }
-    static LIB: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    LIB.get_or_init(|| {
-        if std::path::Path::new(FLATPAK).exists() { return Some(FLATPAK.into()); }
-        // An AppImage is gone when its window closes, but the effects stay: they get a copy that stays too.
-        let new = std::fs::read(std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.join("../lib/audiodeck/noise.so")).ok()?;
-        let copy = crate::profile::data_dir().join("noise.so");
-        if std::fs::read(&copy).ok().as_ref() != Some(&new) {
-            std::fs::create_dir_all(copy.parent()?).ok()?;
-            // a running filter keeps the old file
-            std::fs::write(copy.with_extension("new"), new).and_then(|_| std::fs::rename(copy.with_extension("new"), &copy)).ok()?;
-        }
-        copy.to_str().filter(|p| !p.contains(['"', '\\'])).map(str::to_string)
-    }).as_deref()
-}
-pub fn can_cancel_noise() -> bool { noise_lib().is_some() }
 
 /// Filter controls by "node:Control" name, for channel `n` of `names`.
 fn controls(c: &Chain, dir: Dir, names: &[String]) -> Vec<(String, f32)> {
@@ -194,12 +109,12 @@ fn controls(c: &Chain, dir: Dir, names: &[String]) -> Vec<(String, f32)> {
     for (n, (delay, level)) in placed.iter().enumerate() {
         v.push((format!("pre_{n}:Mult"), lin(c.gain() + level)));
         // a subwoofer has no voices: it only waits as long as the others
-        if c.noise > 0.0 && can_cancel_noise() { v.push((format!("noise_{n}:Strength"), if is_sub(&names[n]) { 0.0 } else { c.noise / 100.0 })); }
+        if c.noise > 0.0 && noise::available() { v.push((format!("noise_{n}:Strength"), if is_sub(&names[n]) { 0.0 } else { c.noise / 100.0 })); }
         if dir == Dir::In {
             v.push((format!("cut_{n}:Freq"), if c.low_cut > 0.0 { c.low_cut } else { 5.0 }));
             let open = if c.gate > -90.0 { lin(c.gate) } else { 0.0 };
             v.push((format!("gate_{n}:Open Threshold"), open));
-            v.push((format!("gate_{n}:Close Threshold"), open * 0.7));
+            v.push((format!("gate_{n}:Close Threshold"), open * noise::data().gate_closes_at));
         }
         v.push((format!("bass_{n}:Gain"), c.bass));
         for (i, b) in c.filters_of(c.on_right(&names[n])).iter().enumerate() {
@@ -224,16 +139,15 @@ fn pipewire_module(e: &Endpoint, c: &Chain) -> String {
     let names = channel_names(e);
     let ctl = controls(c, e.dir, &names);
     let get = |k: &str| ctl.iter().find(|x| x.0 == k).map_or(0.0, |x| x.1);
-    let noise = c.noise > 0.0 && can_cancel_noise();
+    let cancel = c.noise > 0.0 && noise::available();
     let (mut nodes, mut links, mut ins, mut outs) = (vec![], String::new(), vec![], vec![]);
     for n in 0..names.len() {
         let mut chain = vec![format!("{{ type = builtin name = pre_{n} label = linear control = {{ \"Mult\" = {:.6} \"Add\" = 0.0 }} }}", get(&format!("pre_{n}:Mult")))];
         if e.dir == Dir::In { chain.push(format!("{{ type = builtin name = cut_{n} label = bq_highpass control = {{ \"Freq\" = {:.1} \"Q\" = 0.707 }} }}", get(&format!("cut_{n}:Freq")))); }
         // before the gate, which then only has the voice to listen to
-        if noise { chain.push(format!("{{ type = ladspa name = noise_{n} plugin = \"{}\" label = noise control = {{ \"Strength\" = {:.3} }} }}", noise_lib().unwrap_or_default(), get(&format!("noise_{n}:Strength")))); }
+        if cancel { chain.push(noise::cancel_node(n, get(&format!("noise_{n}:Strength")))); }
         if e.dir == Dir::In {
-            chain.push(format!("{{ type = builtin name = gate_{n} label = noisegate control = {{ \"Open Threshold\" = {:.6} \"Close Threshold\" = {:.6} \"Attack (s)\" = 0.005 \"Hold (s)\" = 0.15 \"Release (s)\" = 0.1 }} }}",
-                get(&format!("gate_{n}:Open Threshold")), get(&format!("gate_{n}:Close Threshold"))));
+            chain.push(noise::gate_node(n, get(&format!("gate_{n}:Open Threshold")), get(&format!("gate_{n}:Close Threshold"))));
             // The gate measures the sound itself only while its Level is "not a number", but PipeWire turns every Level it is
             // given into 0, which keeps the gate shut. A link isn't corrected, so a small filter supplies it: 0 × log 0.
             nodes.push(format!("{{ type = builtin name = level_{n} label = log control = {{ \"Control\" = 0.0 \"Base\" = 2.0 \"M1\" = 1.0 \"M2\" = 0.0 }} }}"));
@@ -257,7 +171,7 @@ fn pipewire_module(e: &Endpoint, c: &Chain) -> String {
     let smart = if is_app(e) { String::new() } else { format!("filter.smart = true filter.smart.name = \"audiodeck-{name}\" filter.smart.target = {{ node.name = \"{}\" }}", e.id) };
     let label = if is_app(e) { format!("{} equalizer", e.name) } else { e.name.clone() }.replace(['"', '\\'], "");
     // noise cancellation knows voices at 48 kHz only
-    let rate = if noise { "      audio.rate = 48000\n" } else { "" };
+    let rate = if cancel { "      audio.rate = 48000\n" } else { "" };
     let (cap, play) = match e.dir {
         Dir::Out => (format!("node.name = \"effect_input.audiodeck-{name}\" media.class = Audio/Sink {smart}"), format!("node.name = \"effect_output.audiodeck-{name}\" node.passive = true")),
         Dir::In => (format!("node.name = \"effect_input.audiodeck-{name}\" node.passive = true"), format!("node.name = \"effect_output.audiodeck-{name}\" media.class = Audio/Source {smart}")),

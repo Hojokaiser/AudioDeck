@@ -235,6 +235,16 @@ audiodeck --check-capture capture.decoded.txt      # decode a USB capture with y
 `--verify` doesn't change anything you can hear, so it's safe to run on your own setup.
 `--check-capture` turns a USBPcap/usbmon capture of the vendor's app into a list of "step → value = number" lines, plus every packet your profile doesn't explain yet.
 
+## Components
+
+AudioDeck itself is made of parts too, each in its own folder of `src/components`: the equalizer, the noise cancellation engine, Virtual 7.1, the theme engine and the device profile engine. What can change without a new AudioDeck is in one `.json` file there (themes and bundled profiles also have their folder in `profiles`). To publish a change:
+
+1. Edit the file and set its `version` to the time of the change, `yyyy.MM.dd.HH.mm`. Raise `needs` only if older versions of AudioDeck can't read it.
+2. Run `./build.sh test`, which checks the file.
+3. Run `./library.sh publish`.
+
+**Settings → Components → Update components** then gets it. A download that is damaged, too new or not valid is refused, and AudioDeck keeps using the one it has.
+
 ## Sharing
 
 Press **Share…** on the **My devices** page. AudioDeck saves your profile as a `.zip` and opens a GitHub page where you drop the file. You can also give the file to someone directly: they press **Install a profile file…**.

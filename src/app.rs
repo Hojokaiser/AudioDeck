@@ -52,6 +52,8 @@ pub struct Settings {
     /// The colour of the whole app, "#RRGGBB". Empty: as the style has it.
     pub accent: String,
     pub effects: Chains,
+    /// Virtual 7.1 for headphones (Linux), by `effects::key`.
+    pub surround: BTreeMap<String, crate::components::surround::Setup>,
     /// Inputs heard through the speakers (Linux): PipeWire name → on, level.
     pub listen: BTreeMap<String, (bool, f32)>,
     /// Apps recorded into the "AudioDeck mix" input (Linux), by name.
@@ -59,7 +61,7 @@ pub struct Settings {
     pub my_presets: Vec<(String, [f32; 10])>,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { skin: "studio-light".into(), controls: String::new(), toggles: String::new(), size: 1.0, last_device: None, follow: false, fold_computer: false, accent: String::new(), index_url: String::new(), prefs: BTreeMap::new(), variants: BTreeMap::new(), advanced: false, check_community: true, loud: false, meters: true, visible: true, streams: vec![], effects: Chains::new(), listen: BTreeMap::new(), rec_apps: Default::default(), my_presets: vec![] } }
+    fn default() -> Self { Settings { skin: "studio-light".into(), controls: String::new(), toggles: String::new(), size: 1.0, last_device: None, follow: false, fold_computer: false, accent: String::new(), index_url: String::new(), prefs: BTreeMap::new(), variants: BTreeMap::new(), advanced: false, check_community: true, loud: false, meters: true, visible: true, streams: vec![], effects: Chains::new(), surround: BTreeMap::new(), listen: BTreeMap::new(), rec_apps: Default::default(), my_presets: vec![] } }
 }
 fn settings_file() -> PathBuf { profile::data_dir().join("settings.json") }
 
@@ -222,6 +224,7 @@ impl App {
 
     // ---------------------------------------------------------------- devices
     pub fn rescan(&mut self) {
+        crate::components::forget();
         self.lib = Library::load(profile::bundled_root());
         self.skins = theme::discover(&self.lib.roots);
         self.use_skin();
@@ -446,24 +449,16 @@ impl App {
     }
     pub fn device_picture(&self) -> Option<PathBuf> { self.pref(PICTURE).map(PathBuf::from).filter(|p| p.is_file()) }
     pub fn pick_device_picture(&mut self) {
-        self.spawn(|| rfd::FileDialog::new().set_title("A picture of your device").add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]).pick_file(), |a, f| if let Some(f) = f { a.keep_picture(&f, PICTURE); });
-    }
-    /// Upright, the way the camera was held. Goes by what is in the file, not by its name.
-    fn open_picture(from: &std::path::Path) -> Result<image::DynamicImage, String> {
-        use image::ImageDecoder;
-        let bytes = std::fs::read(from).map_err(|e| e.to_string())?;
-        let kind = match bytes.get(4..12) { Some(b"ftypavif" | b"ftypavis") => Some("an AVIF"), Some(b) if b.starts_with(b"ftyphe") || b == b"ftypmif1" => Some("a HEIC"), _ => None };
-        if let Some(k) = kind { return Err(format!("This is {k} picture, which AudioDeck can't open. Save it as JPEG or PNG first.")); }
-        let bad = |_| "This picture can't be read. Use a JPEG, PNG or WebP.".to_string();
-        let mut d = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?.into_decoder().map_err(bad)?;
-        let turn = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-        let mut img = image::DynamicImage::from_decoder(d).map_err(bad)?;
-        img.apply_orientation(turn);
-        Ok(img)
+        let Some(key) = self.pref_key(PICTURE) else { return };
+        self.spawn(|| rfd::FileDialog::new().set_title("A picture of your device").add_filter("Pictures", &crate::picture::ENDINGS).add_filter("All files", &["*"]).pick_file().map(|f| Self::copy_picture(&f)), move |a, r| match r {
+            Some(Ok(f)) => { a.set.prefs.insert(key, f.to_string_lossy().into_owned()); a.save(); }
+            Some(Err(e)) => a.toast(e, true),
+            None => {}
+        });
     }
     /// A copy, so it still works when the original is moved or deleted. Drawing it anew leaves out where and when a photo was taken.
     fn copy_picture(from: &std::path::Path) -> Result<PathBuf, String> {
-        let img = Self::open_picture(from)?;
+        let img = crate::picture::open(from)?;
         let img = if img.width().max(img.height()) > 1000 { img.thumbnail(1000, 1000) } else { img };
         let dir = profile::data_dir().join("pictures");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -471,10 +466,6 @@ impl App {
         img.to_rgba8().save(&to).map_err(|e| e.to_string())?;
         Ok(to)
     }
-    fn keep_picture(&mut self, from: &std::path::Path, key: &str) {
-        match Self::copy_picture(from) { Ok(f) => self.set_pref(key, f.to_string_lossy().into_owned()), Err(e) => self.toast(e, true) }
-    }
-
     pub fn variant<'a>(&self, p: &'a Profile) -> Option<&'a Variant> { p.variants.iter().find(|v| self.set.variants.get(&p.id) == Some(&v.id)).or(p.variants.first()) }
 
     /// True when Linux keeps AudioDeck away from this device's settings.
@@ -534,7 +525,7 @@ impl App {
         }
         // keep the running effects in step with the settings and the devices that are there
         if self.fx == Support::Yes && self.st.ready && self.st.error.is_none() && self.args.screenshot.is_none() {
-            let extra = if cfg!(target_os = "linux") { crate::net::pipewire_modules(&self.set.streams, self.set.visible) } else { String::new() };
+            let extra = self.sound_modules();
             // the devices, and on Linux a stand-in for each app with an equalizer of its own
             let mut eps = self.st.endpoints.clone();
             if cfg!(target_os = "linux") { eps.extend(self.set.effects.iter().filter(|x| x.1.on).filter_map(|x| crate::effects::app_endpoint(x.0))); }
@@ -558,6 +549,20 @@ impl App {
         if self.saved.is_some_and(|t| t.elapsed() > Duration::from_millis(500)) { self.save_now(); }
         else if self.saved.is_some() { self.ctx.request_repaint_after(Duration::from_millis(200)); }
     }
+
+    /// What runs beside the effects (Linux): the network devices, and Virtual 7.1 for the headphones that are there.
+    #[cfg(target_os = "linux")]
+    fn sound_modules(&self) -> String {
+        // moving a virtual speaker counts when it is let go: every change starts the filters anew
+        if self.sent.is_some() && self.ctx.input(|i| i.pointer.any_down()) { return self.sent.as_ref().unwrap().2.clone(); }
+        let mut s = crate::net::pipewire_modules(&self.set.streams, self.set.visible);
+        for e in self.st.endpoints.iter().filter(|e| e.dir == Dir::Out) {
+            if let Some(x) = self.set.surround.get(&crate::effects::key(e)).filter(|x| x.on) { s.push_str(&crate::components::surround::module(&e.id, &e.name, x)); }
+        }
+        s
+    }
+    #[cfg(windows)]
+    fn sound_modules(&self) -> String { String::new() }
 
     // ---------------------------------------------------------------- drawing
     pub fn status_text(&self) -> (String, Color32) {
@@ -874,32 +879,5 @@ impl App {
         }
         if changed { self.save(); }
         self.ctx.request_repaint_after(left.min(Duration::from_millis(500)));
-    }
-}
-
-#[cfg(test)]
-mod picture_tests {
-    use super::*;
-    fn file(name: &str, b: &[u8]) -> PathBuf { let f = std::env::temp_dir().join(format!("audiodeck-{}-{name}", std::process::id())); std::fs::write(&f, b).unwrap(); f }
-
-    #[test]
-    fn a_photo_held_sideways_is_turned_upright() {
-        let mut j = vec![];
-        image::DynamicImage::new_rgb8(40, 20).write_to(&mut std::io::Cursor::new(&mut j), image::ImageFormat::Jpeg).unwrap();
-        // EXIF with orientation 6: turn it a quarter to the right
-        let exif: &[u8] = b"\xFF\xE1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
-        let mut b = j[..2].to_vec(); b.extend(exif); b.extend(&j[2..]);
-        let f = file("side.jpg", &b);
-        let img = App::open_picture(&f).unwrap();
-        std::fs::remove_file(f).ok();
-        assert_eq!((img.width(), img.height()), (20, 40));
-    }
-
-    #[test]
-    fn says_which_kind_it_cannot_open_whatever_the_name() {
-        let f = file("photo.png", b"\0\0\0\x20ftypavif\0\0\0\0");
-        let e = App::open_picture(&f).unwrap_err();
-        std::fs::remove_file(f).ok();
-        assert!(e.contains("AVIF"), "{e}");
     }
 }

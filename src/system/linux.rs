@@ -2,11 +2,20 @@
 
 use super::*;
 use serde_json::Value as Json;
+use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 
 pub const POLL: Duration = Duration::from_secs(20); // changes arrive as events; this only catches missed ones
 
-pub struct Backend { events: Option<Child>, has_clock: bool }
+pub struct Backend {
+    events: Option<Child>, has_clock: bool,
+    /// What each output and input can be set to, by its name: the driver is asked once.
+    formats: HashMap<String, Vec<Choice>>,
+    /// The nodes whose quality was set, by name.
+    set: HashMap<String, String>,
+    /// The Virtual 7.1 outputs there are, and whether one of them is the default. None before the first look.
+    surround: Option<Vec<String>>, on_surround: Option<String>,
+}
 
 /// A PipeWire tool that may change things. In a Flatpak only programs that call themselves a manager may,
 /// so there it gets a configuration that says so.
@@ -90,7 +99,27 @@ impl Backend {
                 }
             });
         }
-        Ok(Backend { events: child, has_clock: run("pw-metadata", &["-n", "settings"]).is_ok() })
+        Ok(Backend { events: child, has_clock: run("pw-metadata", &["-n", "settings"]).is_ok(), formats: HashMap::new(), set: HashMap::new(), surround: None, on_surround: None })
+    }
+
+    /// Where sound for an output goes: to its Virtual 7.1, if that is on.
+    fn through(&self, output: &str) -> String {
+        let s = crate::components::surround::node_of(output);
+        if self.surround.as_ref().is_some_and(|v| v.contains(&s)) { s } else { output.into() }
+    }
+    /// Quality choices of one output or input, and the one that was made. A device that was plugged in again gets it again.
+    fn quality(&mut self, id: &str, dir: Dir, alsa: Option<u32>, node: &str, spec: &str, chosen: &[(String, String)]) -> (Vec<Choice>, String) {
+        let Some(card) = alsa else { return (vec![], spec.into()) };
+        let mut v = self.formats.entry(id.into()).or_insert_with(|| formats::offered(card, id, dir)).clone();
+        if v.is_empty() { return (v, spec.into()); }
+        let key = id.rsplit_once('.').map_or(id, |x| x.0);
+        let now = chosen.iter().find(|c| c.0 == key).map(|c| c.1.clone()).filter(|c| v.iter().any(|x| &x.id == c));
+        if let Some(c) = &now && !formats::is(spec, c) && self.set.get(id).is_none_or(|n| n != node) {
+            self.set.insert(id.into(), node.into());
+            let _ = run("pw-cli", &["set-param", id, "Props", &formats::props(c)]);
+        }
+        v.insert(0, formats::automatic(if now.is_none() { &v } else { &[] }, spec));
+        (v, now.unwrap_or_else(|| formats::AUTO.into()))
     }
 
     pub fn snapshot(&mut self) -> Result<State, String> {
@@ -106,12 +135,21 @@ impl Backend {
             st.cards.push(Card { id: s(&c["name"]), name, alsa: prop(&c, "alsa.card").parse().ok(), hardware: prop(&c, "device.bus_path").into(), bluetooth: prop(&c, "device.api").starts_with("bluez"), network: false,
                 modes: modes.into_iter().map(|m| m.1).collect(), mode: s(&c["active_profile"]), jacks: ports(&c) });
         }
-        let mut names = std::collections::HashMap::new(); // (dir, index) → name, for streams
+        let chosen = formats::chosen();
+        let mut surround = vec![];
+        let mut names = HashMap::new(); // (dir, index) → name, for streams
         for (what, dir) in [("sinks", Dir::Out), ("sources", Dir::In)] {
             for e in list(what)? {
                 let id = s(&e["name"]);
                 names.insert((dir, e["index"].as_u64().unwrap_or(0)), id.clone());
                 let monitor = dir == Dir::In && (e["monitor_source"].as_str().is_some_and(|m| !m.is_empty()) || prop(&e, "device.class") == "monitor" || id.ends_with(".monitor"));
+                if id.starts_with("surround.") && !monitor {
+                    // a new output can start with all but the front speakers at zero
+                    let c = channels(&e);
+                    let top = c.iter().map(|c| c.1).fold(0.0, f32::max);
+                    if c.iter().any(|x| x.1 < 0.001) && top > 0.0 { let _ = pactl(&["set-sink-volume", &id, &format!("{}", (top * 65536.0) as u32)]); }
+                    surround.push(id.clone());
+                }
                 if monitor || id.contains("audiodeck") { continue; }
                 // a Wi-Fi streaming device has no card: it is one of its own
                 let net = prop(&e, "audiodeck.network").to_string();
@@ -125,12 +163,22 @@ impl Backend {
                     st.cards.iter().find(|c| (alsa.is_some() && c.alsa == alsa) || (!bus.is_empty() && c.id.replace('_', ":").contains(bus))).map(|c| c.id.clone()).unwrap_or_default()
                 };
                 let ports = e["ports"].as_array().into_iter().flatten().map(|p| Choice { id: s(&p["name"]), name: s(&p["description"]), available: p["availability"].as_str() != Some("not available") }).collect();
+                let (formats, format) = self.quality(&id, dir, prop(&e, "alsa.card").parse().ok().filter(|_| net.is_empty()), prop(&e, "object.id"), &s(&e["sample_specification"]), &chosen);
                 st.endpoints.push(Endpoint {
-                    default: id == if dir == Dir::Out { &*def_out } else { &*def_in }, name: s(&e["description"]), card, dir, channels: channels(&e), muted: e["mute"].as_bool().unwrap_or(false),
-                    ports, port: s(&e["active_port"]), formats: vec![], format: s(&e["sample_specification"]), controls: vec![], layout: prop(&e, "audio.position").into(), speakers: vec![], id,
+                    default: if dir == Dir::Out { id == def_out || crate::components::surround::node_of(&id) == def_out } else { id == def_in }, name: s(&e["description"]), card, dir, channels: channels(&e), muted: e["mute"].as_bool().unwrap_or(false),
+                    ports, port: s(&e["active_port"]), formats, format, controls: vec![], layout: prop(&e, "audio.position").into(), speakers: vec![], id,
                 });
             }
         }
+        // Virtual 7.1 is an output of its own, so programs see eight speakers. It takes over as the default when it is switched
+        // on for the default output, and gives back when it goes.
+        let mine = st.endpoints.iter().find(|e| e.dir == Dir::Out && e.default).map(|e| (e.id.clone(), crate::components::surround::node_of(&e.id)));
+        if let Some((id, node)) = &mine && *id == def_out && surround.contains(node) && self.surround.as_ref().is_some_and(|old| !old.contains(node)) { pactl(&["set-default-sink", node])?; }
+        if let Some(back) = self.on_surround.take_if(|b| !surround.contains(&crate::components::surround::node_of(b))) && st.endpoints.iter().any(|e| e.id == back) {
+            pactl(&["set-default-sink", &back])?;
+            for e in st.endpoints.iter_mut().filter(|e| e.dir == Dir::Out) { e.default = e.id == back; }
+        } else { self.on_surround = mine.filter(|m| m.1 == def_out).map(|m| m.0); }
+        self.surround = Some(surround);
         for (what, dir, key) in [("sink-inputs", Dir::Out, "sink"), ("source-outputs", Dir::In, "source")] {
             for a in list(what)? {
                 if prop(&a, "node.name").contains("audiodeck") || prop(&a, "media.name") == "Peak detect" { continue; }
@@ -162,7 +210,7 @@ impl Backend {
                 pactl(&args.iter().map(String::as_str).collect::<Vec<_>>())?
             }
             Action::Mute { endpoint, dir, on: b } => pactl(&[&format!("set-{}-mute", noun(dir)), endpoint, on(*b)])?,
-            Action::Default { endpoint, dir } => pactl(&[&format!("set-default-{}", noun(dir)), endpoint])?,
+            Action::Default { endpoint, dir } => pactl(&[&format!("set-default-{}", noun(dir)), &if *dir == Dir::Out { self.through(endpoint) } else { endpoint.clone() }])?,
             Action::Mode { card, mode } => {
                 // outputs and inputs get a new name in their new mode: keep them the default if they were
                 let on_card = |e: &Json| prop(e, "device.name") == card && prop(e, "device.class") != "monitor";
@@ -202,10 +250,18 @@ impl Backend {
             Action::Port { endpoint, dir, port } => pactl(&[&format!("set-{}-port", noun(dir)), endpoint, port])?,
             Action::AppVolume { app, dir, volume } => pactl(&[&format!("set-{}-volume", stream(dir)), app, &vol(*volume)])?,
             Action::AppMute { app, dir, on: b } => pactl(&[&format!("set-{}-mute", stream(dir)), app, on(*b)])?,
-            Action::AppMove { app, dir, endpoint } => pactl(&[&format!("move-{}", stream(dir)), app, endpoint])?,
+            Action::AppMove { app, dir, endpoint } => pactl(&[&format!("move-{}", stream(dir)), app, &if *dir == Dir::Out { self.through(endpoint) } else { endpoint.clone() }])?,
             Action::Rate(r) => run("pw-metadata", &["-n", "settings", "0", "clock.force-rate", &r.to_string()])?,
             Action::Quantum(q) => run("pw-metadata", &["-n", "settings", "0", "clock.force-quantum", &q.to_string()])?,
-            Action::Format { .. } | Action::Driver { .. } | Action::Speakers { .. } => return Err("Not available on Linux".into()),
+            Action::Format { endpoint, format } => {
+                formats::choose(endpoint.rsplit_once('.').map_or(endpoint, |x| x.0), format)?;
+                run("pw-cli", &["set-param", endpoint, "Props", &formats::props(format)])?;
+                // it opens the device anew, or a sound that plays now would keep the old quality
+                let noun = if endpoint.starts_with("alsa_input") { "source" } else { "sink" };
+                pactl(&[&format!("suspend-{noun}"), endpoint, "1"])?;
+                pactl(&[&format!("suspend-{noun}"), endpoint, "0"])?
+            }
+            Action::Driver { .. } | Action::Speakers { .. } => return Err("Not available on Linux".into()),
         };
         Ok(())
     }
@@ -234,4 +290,43 @@ pub fn test_tone(e: &Endpoint, channel: usize, freq: f32) -> Result<(), String> 
     let mut child = Command::new("pacat").args(&args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("pacat: {e}"))?;
     child.stdin.take().unwrap().write_all(&data).map_err(|e| e.to_string())?;
     if child.wait().is_ok_and(|s| s.success()) { Ok(()) } else { Err("The test sound couldn't be played".into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Runs only against a sound server started for the test (PULSE_SERVER, PIPEWIRE_REMOTE), with the outputs named in OUTPUTS.
+    #[test]
+    #[ignore]
+    fn on_a_private_server() {
+        if !std::env::var("PULSE_SERVER").is_ok_and(|v| v.contains("private")) { return; }
+        let out = |st: &State| st.endpoints.iter().filter(|e| e.dir == Dir::Out).map(|e| format!("{}{} [{}] {:?}", if e.default { "*" } else { " " }, e.id, e.format, e.formats.first().map(|f| f.name.clone()))).collect::<Vec<_>>().join("\n");
+        let mut b = Backend::new(|| {}).unwrap();
+        println!("first:\n{}", out(&b.snapshot().unwrap()));
+        if let Ok(id) = std::env::var("QUALITY") {
+            for c in ["S16LE/96000", formats::AUTO] {
+                b.run(&Action::Format { endpoint: id.clone(), format: c.into() }).unwrap();
+                println!("{c} -> kept {:?}\n{}", formats::chosen(), out(&b.snapshot().unwrap()));
+            }
+            b.run(&Action::Format { endpoint: id, format: "S24LE/44100".into() }).unwrap();
+        }
+        if let Ok(conf) = std::env::var("SURROUND") {
+            let id = "alsa_output.usb-Fake-00.analog-stereo";
+            b.run(&Action::Default { endpoint: id.into(), dir: Dir::Out }).unwrap();
+            println!("before:\n{}", out(&b.snapshot().unwrap()));
+            for _ in 0..2 {
+                let mut c = Command::new("pipewire").args(["-c", &conf]).spawn().unwrap();
+                std::thread::sleep(Duration::from_secs(2));
+                println!("on:\n{}", out(&b.snapshot().unwrap()));
+                std::thread::sleep(Duration::from_millis(300));
+                println!("real default {}\n{}", pactl(&["get-default-sink"]).unwrap().trim(), pactl(&["get-sink-volume", &crate::components::surround::node_of(id)]).unwrap().lines().next().unwrap());
+                assert!(b.snapshot().unwrap().endpoints.iter().any(|e| e.default && e.id == id));
+                let _ = c.kill();
+                let _ = c.wait();
+                std::thread::sleep(Duration::from_secs(1));
+                println!("off:\n{}", out(&b.snapshot().unwrap()));
+                println!("real default {}", pactl(&["get-default-sink"]).unwrap().trim());
+            }
+        }
+    }
 }

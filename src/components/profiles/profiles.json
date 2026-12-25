@@ -1,0 +1,5 @@
+// The device profile engine's version covers the profiles that come with AudioDeck (profiles/devices). Raise it with every edit there.
+{
+  "version": "2026.12.24.22.58",
+  "needs": "2026.12.24.22.58"
+}

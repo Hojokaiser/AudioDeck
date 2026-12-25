@@ -34,8 +34,8 @@ pub struct Catalog {
 
 /// AudioDeck's own blocks: their id, the page they are on, their name. Each page is about one direction: what comes out
 /// (Speakers, or the device's own speaker page), what goes in (Recording), and how it sounds (Equalizer & effects).
-const BUILT_IN: [(&str, &str, &str); 16] = [
-    ("@sound/default", "@speakers", "Listen on"), ("@sound/out", "@speakers", "Output"), ("@speakers/setup", "@speakers", "Speaker setup"), ("@speakers/sockets", "@speakers", "Sockets"), ("@sound/mode", "@speakers", "Linux profile"), ("@sound/windows", "@speakers", "Windows"),
+const BUILT_IN: [(&str, &str, &str); 17] = [
+    ("@sound/default", "@speakers", "Listen on"), ("@sound/out", "@speakers", "Output"), ("@speakers/setup", "@speakers", "Speaker setup"), ("@speakers/surround", "@speakers", "Virtual 7.1"), ("@speakers/sockets", "@speakers", "Sockets"), ("@sound/mode", "@speakers", "Linux profile"), ("@sound/windows", "@speakers", "Windows"),
     ("@record/talk", "@mixer", "Talk into"), ("@sound/in", "@mixer", "Input"), ("@record/sockets", "@mixer", "Sockets"), ("@speakers/hear", "@mixer", "Hear yourself"),
     ("@effects/switch", "@effects", "Effects on or off"), ("@effects/mic", "@effects", "Noise"), ("@effects/eq", "@effects", "Equalizer"), ("@effects/tone", "@effects", "Tone and level"),
     ("@mixer/heard", "@mixer", "Playback"), ("@mixer/recorded", "@mixer", "Recording"),
@@ -372,6 +372,7 @@ impl App {
             "@sound/out" | "@speakers/setup" => has(Dir::Out), "@sound/in" => has(Dir::In) || self.can_record(&d) || (self.set.follow && self.default_end(Dir::In).is_some()),
             "@sound/mode" => self.card_of(&d).is_some_and(|c| !self.screens_of(&d).is_empty() || c.modes.len() > 1),
             "@sound/windows" => cfg!(windows),
+            "@speakers/surround" => self.can_surround(),
             // choosing where sound goes belongs to "Default device" only
             // Listen on and Talk into sit at the top of Output and Input; alone only when those aren't on a page
             "@sound/default" => self.set.follow && !self.on_a_page("@sound/out"), "@record/talk" => self.set.follow && !self.on_a_page("@sound/in"),
@@ -379,7 +380,7 @@ impl App {
             "@speakers/sockets" => self.jacks_of(&d).iter().any(|j| j.out) || (self.edit.on && has(Dir::Out)), "@record/sockets" => self.jacks_of(&d).iter().any(|j| !j.out) || (self.edit.on && (has(Dir::In) || self.can_record(&d))),
             "@speakers/hear" => !b.own.is_empty() || !self.hear_controls(&d).is_empty(),
             "@mixer/heard" | "@mixer/recorded" => true,
-            "@effects/mic" => self.fx == Support::Yes && self.fx_now().is_some_and(|x| x.0.dir == Dir::In || crate::effects::can_cancel_noise()),
+            "@effects/mic" => self.fx == Support::Yes && self.fx_now().is_some_and(|x| x.0.dir == Dir::In || crate::components::noise::available()),
             _ => self.fx == Support::Yes && (has(Dir::Out) || has(Dir::In)),
         }
     }
@@ -428,7 +429,7 @@ impl App {
         let ours = self.catalog.blocks.get(id).is_some_and(|b| b.index.is_none());
         match id {
             "@sound/default" => self.default_choice(ui, Dir::Out), "@record/talk" => self.default_choice(ui, Dir::In), "@sound/out" => self.ends(ui, Dir::Out), "@sound/in" => self.ends(ui, Dir::In), "@sound/mode" => self.mode(ui), "@sound/windows" => self.windows_sound(ui),
-            "@speakers/setup" => self.speaker_setup(ui), "@speakers/sockets" => self.sockets(ui, true), "@record/sockets" => self.sockets(ui, false), "@speakers/hear" => self.hear(ui), "@mixer/heard" | "@mixer/recorded" => self.mix_strips(ui, id),
+            "@speakers/setup" => self.speaker_setup(ui), "@speakers/surround" => self.surround_block(ui), "@speakers/sockets" => self.sockets(ui, true), "@record/sockets" => self.sockets(ui, false), "@speakers/hear" => self.hear(ui), "@mixer/heard" | "@mixer/recorded" => self.mix_strips(ui, id),
             "@effects/switch" | "@effects/mic" | "@effects/eq" | "@effects/tone" => self.fx_block(ui, id),
             _ => { let spots = self.with_ctx(|c| { c.block(ui, id); std::mem::take(&mut c.spots) }); self.drawn = spots; }
         }

@@ -1,35 +1,20 @@
-//! The expert equalizer (any number of bands of any shape, drawn over the live spectrum) and the room view
-//! (drag each speaker to where it stands; nearer ones are delayed and turned down).
+//! The expert equalizer: any number of bands of any shape, drawn over the live sound.
 
-use super::theme::{Palette, body, semi};
-use super::widgets as w;
+use super::{band_color, graph, tint};
+use crate::ui::theme::{Palette, body, semi};
+use crate::ui::widgets as w;
 use crate::app::App;
 use crate::effects::{Band, Chain, Filter};
-use crate::system::{Dir, Endpoint};
+use crate::system::Endpoint;
 use eframe::egui::*;
 
 const LOW: f32 = 20.0;
 const HIGH: f32 = 20000.0;
 const RANGE: f32 = 24.0;
 
-/// A colour of its own for every band, around the colour wheel like the bands' frequencies.
-pub fn band_color(i: usize, n: usize) -> Color32 {
-    let h = 0.02 + 0.72 * i as f32 / n.max(2).saturating_sub(1) as f32;
-    let f = |k: f32| { let k = (k + h * 6.0) % 6.0; ((1.0 - 0.72 * k.min(4.0 - k).clamp(0.0, 1.0)) * 242.0) as u8 };
-    Color32::from_rgb(f(5.0), f(3.0), f(1.0))
-}
 fn hz(f: f32) -> String { if f >= 1000.0 { format!("{:.2}k", f / 1000.0).replace(".00k", "k") } else { format!("{f:.0}") } }
 
 impl App {
-    /// What the device plays (or hears) right now, split into frequencies; empty where it can't be measured.
-    pub fn live_spectrum(&mut self, ui: &Ui, e: &Endpoint) -> Vec<f32> {
-        if !cfg!(target_os = "linux") || !self.set.meters { return vec![]; }
-        // an app's own equalizer: what its stand-in carries
-        let id = if crate::effects::is_app(e) { crate::effects::app_node(e) } else { e.id.clone() };
-        let source = if e.dir == Dir::Out { format!("{id}.monitor") } else { id };
-        let ctx = ui.ctx().clone();
-        self.spectrum.get(&source, move || ctx.request_repaint_after(std::time::Duration::from_millis(50)))
-    }
     pub fn expert_eq(&mut self, ui: &mut Ui, c: &mut Chain, e: &Endpoint) {
         let p = self.pal.clone();
         let n = c.custom.len();
@@ -45,7 +30,7 @@ impl App {
         q.rect_filled(plot, p.radius, p.plot);
         // what plays right now, behind everything
         let levels = self.live_spectrum(ui, e);
-        w::spectrum(&q, &p, plot, &levels, fx, |f| w::tint(&c.custom, f));
+        graph::spectrum(&q, &p, plot, &levels, fx, |f| tint(&c.custom, f));
         for db in [-24, -12, 0, 12, 24] {
             q.hline(plot.left()..=plot.right(), gy(db as f32), Stroke::new(1.0, if db == 0 { p.track } else { p.grid }));
             q.text(pos2(plot.left() - 8.0, gy(db as f32)), Align2::RIGHT_CENTER, if db > 0 { format!("+{db}") } else { format!("{db}") }, body(11.0), p.text3);
@@ -164,42 +149,6 @@ impl App {
         if lower < -0.1 { w::caption(ui, &p, &format!("AudioDeck lowers the signal by {:.1} dB on its own, so the boosts can't distort.", -lower)); }
     }
 
-    /// The switch for the room correction and what it does to each speaker. True when something was changed.
-    pub fn room_table(&mut self, ui: &mut Ui, c: &mut Chain, e: &Endpoint) -> bool {
-        let p = self.pal.clone();
-        let names: Vec<String> = e.channels.iter().map(|x| x.0.clone()).collect();
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            let mut on = c.room;
-            if w::switch(ui, &p, &mut on, "Correct for where the speakers stand").changed() {
-                c.room = on;
-                for n in &names { c.spots.entry(n.clone()).or_insert_with(|| w::usual_place(n)); }
-                changed = true;
-            }
-            w::label(ui, "Correct for where they stand", semi(13.5), p.text);
-        });
-        w::caption(ui, &p, "Drag each speaker to where it is. Nearer ones wait a moment and play softer, so all arrive together and equally loud.");
-        let placed = c.placed(&names);
-        let cell = |ui: &mut Ui, t: &str, f: FontId, col: Color32| { ui.add(Label::new(RichText::new(t).font(f).color(col)).wrap_mode(TextWrapMode::Extend)); };
-        Grid::new(("room", &e.id)).num_columns(4).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
-            for t in ["", "Away", "Waits", "Level"] { cell(ui, t, semi(11.5), p.text2); }
-            ui.end_row();
-            for (i, n) in names.iter().enumerate() {
-                let short = w::SPOTS.iter().find(|s| s.4 == n).map_or(n.as_str(), |s| s.3);
-                cell(ui, short, body(12.5), p.text);
-                cell(ui, &format!("{:.1} m", c.spots.get(n).copied().unwrap_or_else(|| w::usual_place(n)).distance()), body(12.5), p.text2);
-                let (d, l) = placed.get(i).copied().unwrap_or_default();
-                cell(ui, &if c.room { format!("{:.1} ms", d * 1000.0) } else { "–".into() }, body(12.5), p.text2);
-                cell(ui, &if c.room { format!("{l:+.1} dB") } else { "–".into() }, body(12.5), p.text2);
-                ui.end_row();
-            }
-        });
-        if c.spots.iter().any(|(n, s)| *s != w::usual_place(n)) && w::button(ui, &p, "Usual places", Some("Restore"), false).clicked() {
-            for n in &names { c.spots.insert(n.clone(), w::usual_place(n)); }
-            changed = true;
-        }
-        changed
-    }
 }
 
 /// A small upright fader for one band's gain.
