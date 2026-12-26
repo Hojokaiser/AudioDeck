@@ -2,7 +2,7 @@
 
 One control panel for every sound card, on Linux and Windows. No more separate app for each card.
 
-**[See AudioDeck and try the equalizer](https://hojokaiser.github.io/AudioDeck/)** · [Download](https://github.com/Hojokaiser/AudioDeck/releases/latest)
+**[See AudioDeck and try the equalizer](https://hojokaiser.github.io/AudioDeck/)** · [Download](https://github.com/Hojokaiser/AudioDeck/releases/latest) · [Buy me a coffee](https://paypal.me/hojokaiser)
 
 | | |
 |---|---|

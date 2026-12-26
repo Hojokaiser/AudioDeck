@@ -76,6 +76,7 @@ th,td{text-align:left;vertical-align:top;padding:14px 16px 14px 0;border-top:1px
 thead th{border:0;font-size:19px}tbody th{font-weight:400}
 td{font-weight:700}td.no{font-weight:400;color:var(--soft)}
 .get{background:#0a1a3c}
+.coffee{background:#ffc247;color:#1d1503}.coffee .in{display:flex;flex-wrap:wrap;gap:24px 48px;align-items:center;justify-content:space-between}.coffee p{max-width:52ch;margin-top:14px;color:#4a3608}.coffee .btn{background:#1d1503;color:#fff}.coffee .btn:hover{background:#3d2d08}.coffee .btn.alt{background:#fff;color:#1d1503}.coffee .btn.alt:hover{background:#fff3d6}
 .files{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:36px}
 .files section{background:#07122b;border-radius:14px;padding:clamp(20px,2.6vw,32px);display:grid;gap:22px;align-content:start}
 .files h3{font-size:26px}
@@ -89,7 +90,7 @@ footer{font-size:15px;color:var(--soft)}footer .in{display:grid;gap:14px}footer 
 </head>
 <body>
 <header class="top"><div class="in">
-  <nav aria-label="Main"><b><img src="page/icon.svg" width="34" height="34" alt="">AudioDeck</b><a class="x" href="#mixer">Mixer</a><a class="x" href="#network">Network speakers</a><a class="x" href="#systems">Linux and Windows</a><a href="https://github.com/Hojokaiser/AudioDeck">GitHub</a></nav>
+  <nav aria-label="Main"><b><img src="page/icon.svg" width="34" height="34" alt="">AudioDeck</b><a class="x" href="#mixer">Mixer</a><a class="x" href="#network">Network speakers</a><a class="x" href="#systems">Linux and Windows</a><a class="x" href="#coffee">Buy me a coffee</a><a href="https://github.com/Hojokaiser/AudioDeck">GitHub</a></nav>
   <div class="intro">
     <h1>One control panel for every sound card</h1>
     <div><p class="soft">Volume, equalizer, speakers and apps in one place, whichever brand you plug in. Free and open source, for Linux and Windows.</p>
@@ -165,6 +166,12 @@ footer{font-size:15px;color:var(--soft)}footer .in{display:grid;gap:14px}footer 
       <div class="file"><strong>Portable</strong><p>For the PortableApps.com menu or a USB stick.</p><a class="btn" data-f="\.paf\.exe$" href="https://github.com/Hojokaiser/AudioDeck/releases/latest">Get the portable app</a></div>
     </section>
   </div>
+</div></section>
+
+<section class="band coffee" id="coffee"><div class="in">
+  <div><h2>Buy me a coffee</h2>
+  <p>AudioDeck is free and stays free. If it's useful to you, you can say thanks with a coffee through PayPal.</p></div>
+  <div class="btns"><a class="btn" href="https://paypal.me/hojokaiser">Open PayPal</a><a class="btn alt" href="#get">Download AudioDeck</a></div>
 </div></section>
 </main>
 

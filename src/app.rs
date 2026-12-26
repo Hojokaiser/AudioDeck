@@ -646,6 +646,34 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.side_list(ui));
     }
 
+    /// AudioDeck's own page: a QR code for a phone, and the same places as buttons.
+    fn web_corner(&self, ui: &mut Ui, corner: Pos2) {
+        let p = &self.pal;
+        let ppp = ui.ctx().pixels_per_point();
+        let (dot, size) = qr_size(ppp);
+        let at = |v: f32| (v * ppp).round() / ppp;
+        let code = Rect::from_min_size(pos2(at(corner.x - size.y), at(corner.y - size.y)), Vec2::splat(size.y));
+        let open = |ui: &Ui, id: &str| ui.ctx().open_url(OpenUrl::new_tab(format!("{HOMEPAGE}#{id}")));
+        let beside = Rect::from_min_max(pos2(corner.x - size.x, code.top()), pos2(code.left() - 8.0, code.bottom()));
+        ui.scope_builder(UiBuilder::new().max_rect(beside).id_salt("page"), |ui| {
+            ui.spacing_mut().item_spacing.y = size.y - 2.0 * 34.0;
+            for (id, text, icon, tip) in [("coffee", "Coffee", "CoffeeOutline", "Buy me a coffee through PayPal, on AudioDeck's web page"), ("get", "Download", "Download", "The newest version, on AudioDeck's web page")] {
+                if w::button_w(ui, p, text, Some(icon), false, Some(beside.width())).on_hover_text(tip).clicked() { open(ui, id); }
+            }
+        });
+        let r = ui.interact(code, ui.scope_id().with("qr"), Sense::click());
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Buy me a coffee, and download"));
+        ui.painter().rect_filled(code, 6.0, Color32::from_gray(222));
+        let first = pos2(at(code.center().x - dot * QR.len() as f32 / 2.0), at(code.center().y - dot * QR.len() as f32 / 2.0));
+        for (y, row) in QR.iter().enumerate() {
+            for x in (0..QR.len()).filter(|x| row >> (QR.len() - 1 - x) & 1 == 1) {
+                ui.painter().rect_filled(Rect::from_min_size(first + vec2(x as f32, y as f32) * dot, Vec2::splat(dot)), 0.0, Color32::BLACK);
+            }
+        }
+        if r.has_focus() || r.hovered() { ui.painter().rect_stroke(code, 6.0, Stroke::new(2.0, p.a), StrokeKind::Outside); }
+        if r.on_hover_text("Scan it with your phone, or click it: AudioDeck's web page, to buy me a coffee or download AudioDeck").on_hover_cursor(CursorIcon::PointingHand).clicked() { open(ui, "coffee"); }
+    }
+
     fn device_card(&mut self, ui: &mut Ui) {
         let p = self.pal.clone();
         let devices = self.devices.clone();
@@ -811,14 +839,29 @@ impl eframe::App for App {
             }
             if self.edit.on { self.edit_bar(ui); }
             let view = ui.available_rect_before_wrap();
+            // the QR code keeps the bottom right corner to itself, so it never covers a control;
+            // a window too narrow for that shows it at the end of the page
+            let corner = qr_size(ui.ctx().pixels_per_point()).1;
+            let own = corner.x + EDGE + 16.0;
+            let free = view.width() - 44.0 - own;
+            let fixed = !self.edit.on && free >= 700.0 && view.height() >= corner.y + 2.0 * EDGE;
+            let most = if fixed { free.min(1120.0) } else { 1120.0 };
             ScrollArea::vertical().id_salt(&self.page).auto_shrink(false).show(ui, |ui| {
                 self.edge_scroll(ui, view);
-                Frame::new().inner_margin(Margin { left: 44, right: 44, top: 28, bottom: 44 }).show(ui, |ui| {
-                    let width = ui.available_width().min(1120.0);
+                Frame::new().inner_margin(Margin { left: 44, right: 44, top: 28, bottom: if fixed || self.edit.on { 44 } else { EDGE as i8 } }).show(ui, |ui| {
+                    let width = ui.available_width().min(most);
                     ui.set_width(width);
                     self.content(ui);
+                    if !fixed && !self.edit.on {
+                        // below a short page: down at the edge of the window
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add_space((view.bottom() - EDGE - corner.y - ui.cursor().top()).floor().max(28.0));
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), corner.y), Sense::hover());
+                        self.web_corner(ui, r.max);
+                    }
                 });
             });
+            if fixed { self.web_corner(ui, view.max - Vec2::splat(EDGE)); }
         });
         let ctx = ui.ctx().clone();
         if self.edit.on { self.finish_edit(&ctx); }
@@ -881,3 +924,23 @@ impl App {
         self.ctx.request_repaint_after(left.min(Duration::from_millis(500)));
     }
 }
+
+/// How far the corner with the QR code stays from the window's edge.
+const EDGE: f32 = 8.0;
+/// The size of one QR module in whole screen pixels, and of the whole corner: two buttons, and the code as tall as both.
+fn qr_size(ppp: f32) -> (f32, Vec2) {
+    let (tall, modules) = (2.0 * 34.0 + 6.0, QR.len() as f32 + 4.0);
+    let dot = (tall * ppp / modules).round().max(2.0) / ppp;
+    let side = (dot * modules).max(tall);
+    (dot, vec2(112.0 + 8.0 + side, side))
+}
+/// AudioDeck's web page; its sections are `coffee` and `get`.
+const HOMEPAGE: &str = "https://hojokaiser.github.io/AudioDeck/";
+/// The QR code of `HOMEPAGE#coffee`: one number per row, the highest bit on the left.
+/// Make a new one when the address changes.
+const QR: [u32; 29] = [
+    0x1fc96e7f, 0x1053a841, 0x175f4d5d, 0x174e675d, 0x1750705d, 0x105a6641, 0x1fd5557f, 0x00196c00,
+    0x1a649276, 0x1e2639c9, 0x137c1e6e, 0x17a09076, 0x0451fdcb, 0x160f0380, 0x11fd806f, 0x0f35e93a,
+    0x165b2982, 0x093cd9e9, 0x1654d523, 0x04bb6e53, 0x134bd1f4, 0x00191117, 0x1fd01952, 0x1049b51f,
+    0x17418df2, 0x175d027e, 0x1747c29d, 0x1051afa2, 0x1fd501ca,
+];
