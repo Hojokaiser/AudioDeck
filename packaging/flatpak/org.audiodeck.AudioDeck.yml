@@ -75,4 +75,4 @@ modules:
     sources:
       - type: dir
         path: ../..
-        skip: [old-dotnet, dist, target, docs]
+        skip: [old-dotnet, dist, target, docs, AudioDeck-Android, AudioDeck-AppImage, AudioDeck-Flatpak, AudioDeck-Linux, AudioDeck-PAF, AudioDeck-Setup, AudioDeck-Source, AudioDeck-Store]

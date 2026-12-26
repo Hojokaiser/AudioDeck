@@ -1,5 +1,6 @@
 /target
 /dist
+/AudioDeck-*/
 # the first version (C#), kept only on the PC it was made on
 /old-dotnet
 .flatpak-builder
