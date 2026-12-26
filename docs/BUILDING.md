@@ -18,7 +18,7 @@ cargo run -- --help        # command-line tools
 ./package.sh appimage      # AudioDeck-….AppImage, from the same build as the Flatpak
 ./package.sh setup         # the Windows installer; needs NSIS
 ./package.sh store         # the package for the Microsoft Store
-./package.sh zip           # .zip with AudioDeck.exe, to try without the Store
+./package.sh portable      # .paf.exe for PortableApps.com (see packaging/windows/README.md)
 ```
 
 The Windows program is built on Linux with the `x86_64-pc-windows-gnullvm` target and [llvm-mingw](https://github.com/mstorsjo/llvm-mingw). On a Windows PC, `cargo build --release` with Visual Studio's build tools should work too; keep the `profiles` folder next to the program.

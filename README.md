@@ -35,7 +35,7 @@ To add yours, press **Share…** on **My devices**: AudioDeck saves the file and
 
 **Linux without Flatpak:** make the `.AppImage` executable (file properties, or `chmod +x`) and open it. It needs a distribution from about 2024 or newer (glibc 2.39), and uses its PipeWire.
 
-**Windows 10 and 11:** run `AudioDeck-…-setup.exe`. It needs no administrator, and you remove AudioDeck again in Windows' list of installed apps. To use it without installing, unpack the `.zip` and start `AudioDeck.exe`. Windows may warn that it doesn't know the program, because it isn't signed. The equalizer needs the free [Equalizer APO](https://sourceforge.net/projects/equalizerapo/); AudioDeck tells you when it is missing.
+**Windows 10 and 11:** run `AudioDeck-…-setup.exe`. It needs no administrator, and you remove AudioDeck again in Windows' list of installed apps. To carry it on a USB stick or add it to the [PortableApps.com](https://portableapps.com) menu, use `AudioDeckPortable_…paf.exe`: it keeps its settings in its own folder and doesn't touch the PC's. Windows may warn that it doesn't know the program, because it isn't signed. The equalizer needs the free [Equalizer APO](https://sourceforge.net/projects/equalizerapo/); AudioDeck tells you when it is missing.
 
 The Windows version compiles but hasn't been tried on a Windows PC yet. Please report what doesn't work.
 

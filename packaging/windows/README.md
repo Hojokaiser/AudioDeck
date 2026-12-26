@@ -33,3 +33,13 @@ This needs no Windows PC. The package isn't signed, because the Store signs it; 
 **Privacy policy:** <https://github.com/Hojokaiser/AudioDeck/blob/main/PRIVACY.md>
 
 **Screenshots:** PNG, at least 1366 × 768. Take them on Windows.
+
+# AudioDeck for PortableApps.com
+
+```sh
+./package.sh portable      # dist/AudioDeckPortable_…_English.paf.exe
+```
+
+This follows [PortableApps.com Format 3.9](https://portableapps.com/development/portableapps.com_format). `portable.py` does on Linux what their Installer wizard does, with their installer script unchanged. It needs NSIS, and the [PortableApps.com Installer](https://portableapps.com/apps/development/portableapps.com_installer) unpacked (with 7-Zip) in `~/.cache/audiodeck-build/paf/installer`. When they release a new one, unpack that instead: the format asks for the newest.
+
+`portable/` holds the app's details, icons, help page and the small launcher. AudioDeck sees `App/AppInfo/appinfo.ini` beside its folder and then keeps everything in `Data`.

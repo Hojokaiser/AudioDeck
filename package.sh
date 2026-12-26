@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds everything people download, into dist/:  ./package.sh [flatpak] [appimage] [store] [zip] [setup]
+# Builds everything people download, into dist/:  ./package.sh [flatpak] [appimage] [store] [portable] [setup]
 set -euo pipefail
 cd "$(dirname "$0")"
 # the version is the time of the build: year.month.day.hour.minute
@@ -48,8 +48,24 @@ appimage() { # the program from the Flatpak as one file that runs without instal
   cat "$r" "$W/image" > "$out"; chmod 755 "$out"
 }
 
+windows_std() { # the Windows library of exactly this Rust version, from Rust's official server; only for the toolchain in ~/.cache/audiodeck-build
+  local r="${XDG_CACHE_HOME:-$HOME/.cache}/audiodeck-build/rust" t=x86_64-pc-windows-gnullvm v n u
+  [ -d "$r/lib/rustlib" ] || return 0
+  v=$("$r/bin/rustc" --version | cut -d' ' -f2); n="rust-std-$v-$t"; u=https://static.rust-lang.org/dist
+  [ "$(cat "$r/$t.version" 2>/dev/null)" = "$v" ] && return 0
+  echo "Rust is now $v: fetching $n"
+  mkdir -p "$W/std"
+  curl -fsSL -o "$W/std/$n.tar.xz" "$u/$n.tar.xz"
+  curl -fsSL -o "$W/std/sum" "$u/$n.tar.xz.sha256"
+  (cd "$W/std" && sha256sum -c --quiet sum && tar xf "$n.tar.xz")
+  rm -rf "${r:?}/lib/rustlib/$t"
+  mv "$W/std/$n/rust-std-$t/lib/rustlib/$t" "$r/lib/rustlib/$t"
+  echo "$v" > "$r/$t.version"
+}
+
 exe() { # AudioDeck.exe with its profiles and licences, in $1
   [ -d "$W/exe" ] && { mkdir -p "$1"; cp -r "$W/exe/." "$1/"; return; }
+  windows_std
   # crt-static: the program must not need libunwind.dll, which Windows doesn't have
   RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static" ./build.sh build --release --target x86_64-pc-windows-gnullvm
   local x="$T/x86_64-pc-windows-gnullvm/release/audiodeck.exe"
@@ -64,10 +80,10 @@ store() { # the package for the Microsoft Store
   python3 packaging/windows/msix.py pack "$W/store" "$V" "dist/AudioDeck-$V-store.msix"
 }
 
-zip() { # the plain program, to try without the Store
-  exe "$W/zip/AudioDeck"
-  rm -f "dist/AudioDeck-$V-windows-x64.zip"
-  (cd "$W/zip" && python3 -m zipfile -c out.zip AudioDeck) && mv "$W/zip/out.zip" "dist/AudioDeck-$V-windows-x64.zip"
+portable() { # the portable app in PortableApps.com Format; needs NSIS and their Installer unpacked in ~/.cache/audiodeck-build/paf/installer
+  local c="${XDG_CACHE_HOME:-$HOME/.cache}/audiodeck-build"
+  exe "$W/portable"
+  python3 packaging/windows/portable.py "$W/portable" "$V" "$c/paf/installer" "$c/nsis/usr" dist
 }
 
 setup() { # the normal installer; needs NSIS (package nsis, or unpacked in ~/.cache/audiodeck-build/nsis)

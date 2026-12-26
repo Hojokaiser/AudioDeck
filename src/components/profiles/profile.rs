@@ -242,7 +242,18 @@ pub fn store_dir() -> Option<PathBuf> {
     if r.0 != 0 || n < 2 { return None; }
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Packages").join(String::from_utf16_lossy(&name[..n as usize - 1])))
 }
+/// The Data folder when AudioDeck runs as a PortableApps.com app: AudioDeckPortable\App\AudioDeck\AudioDeck.exe
+/// beside App\AppInfo\appinfo.ini. Everything stays in there, so the whole folder can move to another PC.
+pub fn portable_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| if cfg!(windows) { portable_data(&std::env::current_exe().ok()?) } else { None }).clone()
+}
+fn portable_data(exe: &Path) -> Option<PathBuf> {
+    let app = exe.parent()?.parent()?;
+    app.join("AppInfo").join("appinfo.ini").is_file().then(|| app.parent().map(|d| d.join("Data")))?
+}
 pub fn data_dir() -> PathBuf {
+    if let Some(d) = portable_dir() { return d; }
     #[cfg(windows)]
     if let Some(d) = store_dir() { return d.join("LocalState"); }
     let base = if cfg!(windows) { std::env::var_os("LOCALAPPDATA").map(PathBuf::from) } else {
@@ -478,6 +489,16 @@ mod tests {
         let v: Json = serde_json::from_str(&strip_json("{ // c\n \"a\": \"http://x, }\", /* b */ \"b\": [1, 2, ], }")).unwrap();
         assert_eq!(v["a"], "http://x, }");
         assert_eq!(v["b"][1], 2);
+    }
+    #[test]
+    fn portable_app_keeps_its_data_beside_it() {
+        let d = std::env::temp_dir().join(format!("audiodeck-{}-paf", std::process::id()));
+        let exe = d.join("App/AudioDeck/AudioDeck.exe");
+        assert_eq!(portable_data(&exe), None); // the normal program
+        std::fs::create_dir_all(d.join("App/AppInfo")).unwrap();
+        std::fs::write(d.join("App/AppInfo/appinfo.ini"), "").unwrap();
+        assert_eq!(portable_data(&exe), Some(d.join("Data")));
+        std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn profiles_are_valid() {

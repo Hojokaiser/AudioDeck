@@ -254,7 +254,9 @@ mod windows_tray {
             });
             return;
         }
-        // the portable zip: the user's Run key
+        // a portable app leaves nothing behind on the PC, so it doesn't start with it
+        if crate::profile::portable_dir().is_some() { return; }
+        // the user's Run key
         use windows::Win32::System::Registry::*;
         let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
         unsafe {
