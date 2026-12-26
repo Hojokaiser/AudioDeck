@@ -1,7 +1,7 @@
 //! Wi-Fi streaming: finding what can play or send sound on the home network, and letting other AudioDecks find this one.
 //!
 //! Only searches while asked to (the Wi-Fi streaming page is open), and only announces this computer while the user lets it.
-//! Ways of finding: mDNS for AudioDecks, Chromecasts and AirPlay speakers; SSDP for DLNA players; VBAN by listening for streams sent here.
+//! Ways of finding: mDNS for AudioDecks, Chromecasts and AirPlay speakers; SSDP for Sonos and DLNA players; VBAN by listening for streams sent here.
 
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::BTreeMap;
@@ -17,16 +17,17 @@ pub const AUDIODECK_PORT: u16 = 6981;
 pub const VBAN_PORT: u16 = 6980;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind { AudioDeck, Chromecast, AirPlay, Dlna, Vban }
+pub enum Kind { AudioDeck, Chromecast, AirPlay, Sonos, Dlna, Vban }
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::AudioDeck, Kind::Chromecast, Kind::AirPlay, Kind::Dlna, Kind::Vban];
-    pub fn name(self) -> &'static str { match self { Kind::AudioDeck => "AudioDeck", Kind::Chromecast => "Chromecast", Kind::AirPlay => "AirPlay", Kind::Dlna => "DLNA", Kind::Vban => "VBAN" } }
-    pub fn icon(self) -> &'static str { match self { Kind::AudioDeck => "Laptop", Kind::Chromecast => "CastAudio", Kind::AirPlay => "SpeakerWireless", Kind::Dlna => "Television", Kind::Vban => "LanConnect" } }
+    pub const ALL: [Kind; 6] = [Kind::AudioDeck, Kind::Chromecast, Kind::AirPlay, Kind::Sonos, Kind::Dlna, Kind::Vban];
+    pub fn name(self) -> &'static str { match self { Kind::AudioDeck => "AudioDeck", Kind::Chromecast => "Chromecast", Kind::AirPlay => "AirPlay", Kind::Sonos => "Sonos", Kind::Dlna => "DLNA", Kind::Vban => "VBAN" } }
+    pub fn icon(self) -> &'static str { match self { Kind::AudioDeck => "Laptop", Kind::Chromecast => "CastAudio", Kind::AirPlay => "SpeakerWireless", Kind::Sonos => "SpeakerWireless", Kind::Dlna => "Television", Kind::Vban => "LanConnect" } }
     pub fn about(self) -> &'static str {
         match self {
             Kind::AudioDeck => "Other computers with AudioDeck. They can send sound to each other.",
             Kind::Chromecast => "Chromecasts, Google and Nest speakers, and TVs with Google Cast.",
             Kind::AirPlay => "Speakers and receivers with AirPlay.",
+            Kind::Sonos => "Sonos speakers, by their room. Grouped ones play together.",
             Kind::Dlna => "TVs, receivers and players that take DLNA (UPnP) streams.",
             Kind::Vban => "Voicemeeter and other VBAN programs sending sound to this computer.",
         }
@@ -206,23 +207,32 @@ fn ssdp(shared: &Shared, wake: &dyn Fn()) {
         if known.insert(id.clone(), ()).is_some() { continue; }
         // the description is a small XML file on the player itself
         let xml = ureq::get(&at).config().timeout_global(Some(Duration::from_secs(3))).build().call().ok().and_then(|mut r| r.body_mut().with_config().limit(256 * 1024).read_to_string().ok()).unwrap_or_default();
-        let tag = |t: &str| xml.split_once(&format!("<{t}>")).and_then(|x| x.1.split_once(&format!("</{t}>"))).map(|x| x.0.trim().to_string()).filter(|x| !x.is_empty());
-        let name = tag("friendlyName").unwrap_or_else(|| from.ip().to_string());
-        let what = [tag("manufacturer"), tag("modelName")].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        let port = at.split("://").nth(1).and_then(|x| x.split('/').next()).and_then(|x| x.rsplit_once(':')).and_then(|x| x.1.parse().ok()).unwrap_or(80);
-        // Chromecasts answer here too; they are listed as Chromecasts already
-        if xml.contains("Google Inc.") && what.contains("Chromecast") { continue; }
-        // where to tell it what to play: the AVTransport service's control address
-        let control = xml.split("<service>").find(|s| s.contains("AVTransport")).and_then(|s| s.split_once("<controlURL>")).and_then(|x| x.1.split_once("</controlURL>")).map(|x| x.0.trim().to_string());
-        let Some(control) = control else { continue };
-        let base = at.split("://").nth(1).and_then(|x| x.split('/').next()).map(|h| format!("http://{h}")).unwrap_or_default();
-        let control = if control.starts_with("http") { control } else { format!("{base}/{}", control.trim_start_matches('/')) };
-        let info = BTreeMap::from([("control".to_string(), control)]);
-        shared.found.lock().unwrap().insert((Kind::Dlna, id.clone()), Found { kind: Kind::Dlna, id, name: xml_text(&name), what: xml_text(&what), addr: from.ip(), port, seen: Instant::now(), info });
+        let Some(f) = describe(&xml, &at, &id, from.ip()) else { continue };
+        shared.found.lock().unwrap().insert((f.kind, id), f);
         wake();
     }
 }
-fn xml_text(s: &str) -> String { s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'") }
+/// What a player's description says about it.
+fn describe(xml: &str, at: &str, id: &str, ip: IpAddr) -> Option<Found> {
+    let tag = |t: &str| xml.split_once(&format!("<{t}>")).and_then(|x| x.1.split_once(&format!("</{t}>"))).map(|x| x.0.trim().to_string()).filter(|x| !x.is_empty());
+    let name = tag("friendlyName").unwrap_or_else(|| ip.to_string());
+    let what = [tag("manufacturer"), tag("modelName")].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    let port = at.split("://").nth(1).and_then(|x| x.split('/').next()).and_then(|x| x.rsplit_once(':')).and_then(|x| x.1.parse().ok()).unwrap_or(80);
+    // Chromecasts answer here too; they are listed as Chromecasts already
+    if xml.contains("Google Inc.") && what.contains("Chromecast") { return None; }
+    // where to tell it what to play: the AVTransport service's control address
+    let control = xml.split("<service>").find(|s| s.contains("AVTransport")).and_then(|s| s.split_once("<controlURL>")).and_then(|x| x.1.split_once("</controlURL>")).map(|x| x.0.trim().to_string());
+    let control = control?;
+    let base = at.split("://").nth(1).and_then(|x| x.split('/').next()).map(|h| format!("http://{h}")).unwrap_or_default();
+    let control = if control.starts_with("http") { control } else { format!("{base}/{}", control.trim_start_matches('/')) };
+    let info = BTreeMap::from([("control".to_string(), control)]);
+    // Sonos speaks the same UPnP, but people know a speaker by its room
+    let sonos = tag("manufacturer").is_some_and(|m| m.starts_with("Sonos"));
+    let (kind, name) = if sonos { (Kind::Sonos, tag("roomName").unwrap_or(name)) } else { (Kind::Dlna, name) };
+    let what = if sonos { tag("modelName").unwrap_or(what) } else { what };
+    Some(Found { kind, id: id.into(), name: xml_text(&name), what: xml_text(&what), addr: ip, port, seen: Instant::now(), info })
+}
+pub fn xml_text(s: &str) -> String { s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'") }
 
 // ---- VBAN: senders don't announce themselves, so listen for what is sent to this computer
 fn vban(shared: &Shared, wake: &dyn Fn()) {
@@ -271,6 +281,17 @@ mod tests {
         assert_eq!(unescape(r"Living\032Room"), "Living Room");
         assert_eq!(unescape(r"a\.b"), "a.b");
     }
+    #[test]
+    fn knows_sonos_by_its_room() {
+        let xml = |maker: &str, room: &str| format!("<root><device><friendlyName>192.0.2.5 - Example One</friendlyName><manufacturer>{maker}</manufacturer><modelName>Example One</modelName>{room}<serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/MediaRenderer/AVTransport/Control</controlURL></service></serviceList></device></root>");
+        let ip = "192.0.2.5".parse().unwrap();
+        let f = describe(&xml("Sonos, Inc.", "<roomName>Bed &amp; Bath</roomName>"), "http://192.0.2.5:1400/xml/device_description.xml", "uuid:x", ip).unwrap();
+        assert_eq!((f.kind, f.name.as_str(), f.port), (Kind::Sonos, "Bed & Bath", 1400));
+        assert_eq!(f.info["control"], "http://192.0.2.5:1400/MediaRenderer/AVTransport/Control");
+        let f = describe(&xml("Another", ""), "http://192.0.2.5:80/d.xml", "uuid:y", ip).unwrap();
+        assert_eq!((f.kind, f.name.as_str(), f.what.as_str()), (Kind::Dlna, "192.0.2.5 - Example One", "Another Example One"));
+        assert!(describe("<root/>", "http://192.0.2.5/", "uuid:z", ip).is_none());
+    }
 }
 
 // ================================================================ network devices as sound devices
@@ -284,7 +305,7 @@ impl Use { pub fn name(self) -> &'static str { match self { Use::Off => "Off", U
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Target {
-    /// "audiodeck", "airplay", "chromecast", "dlna" or "vban".
+    /// "audiodeck", "airplay", "chromecast", "sonos", "dlna" or "vban".
     pub kind: String,
     pub name: String,
     pub ip: String,
@@ -299,7 +320,7 @@ pub struct Target {
     pub info: BTreeMap<String, String>,
 }
 impl Kind {
-    pub fn id(self) -> &'static str { match self { Kind::AudioDeck => "audiodeck", Kind::Chromecast => "chromecast", Kind::AirPlay => "airplay", Kind::Dlna => "dlna", Kind::Vban => "vban" } }
+    pub fn id(self) -> &'static str { match self { Kind::AudioDeck => "audiodeck", Kind::Chromecast => "chromecast", Kind::AirPlay => "airplay", Kind::Sonos => "sonos", Kind::Dlna => "dlna", Kind::Vban => "vban" } }
     pub fn from_id(s: &str) -> Kind { Kind::ALL.into_iter().find(|k| k.id() == s).unwrap_or(Kind::Vban) }
     /// What it can be used as. VBAN senders are found because they send here; a VBAN receiver is added by its address.
     pub fn uses(self) -> &'static [Use] {
@@ -359,7 +380,7 @@ pub fn pipewire_modules(targets: &[Target], receive: bool) -> String {
                 t.ip, if kind == Kind::AudioDeck { AUDIODECK_PORT } else { t.port }, vban_name(&computer_name()))),
             // a plain output; AudioDeck takes the sound from it and sends it on. The speaker itself is only woken while
             // something plays there (AirPlay: a sender is started then), so it doesn't chime whenever the computer starts.
-            Kind::Chromecast | Kind::Dlna | Kind::AirPlay => s.push_str(&format!("  {{ name = libpipewire-module-loopback\n    args = {{ node.description = \"{} ({})\" audio.position = [ FL FR ]\n      capture.props = {{ {props} }}\n      playback.props = {{ node.name = \"audiodeck-cast-{}\" media.class = Audio/Source node.description = \"AudioDeck: {}\" }} }}\n    flags = [ nofail ] }}\n",
+            Kind::Chromecast | Kind::Sonos | Kind::Dlna | Kind::AirPlay => s.push_str(&format!("  {{ name = libpipewire-module-loopback\n    args = {{ node.description = \"{} ({})\" audio.position = [ FL FR ]\n      capture.props = {{ {props} }}\n      playback.props = {{ node.name = \"audiodeck-cast-{}\" media.class = Audio/Source node.description = \"AudioDeck: {}\" }} }}\n    flags = [ nofail ] }}\n",
                 quote(&t.name), kind.name(), t.node(), quote(&t.name))),
         }
     }

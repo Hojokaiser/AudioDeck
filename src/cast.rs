@@ -51,7 +51,7 @@ fn loud(block: &[u8]) -> bool { block.chunks_exact(2).any(|s| i16::from_le_bytes
 impl Casts {
     /// Start what is new, stop what is gone. Cheap to call often.
     pub fn follow(&mut self, targets: &[Target]) {
-        let want: Vec<&Target> = targets.iter().filter(|t| t.used == crate::net::Use::Output && matches!(t.kind(), Kind::Chromecast | Kind::Dlna | Kind::AirPlay)).collect();
+        let want: Vec<&Target> = targets.iter().filter(|t| t.used == crate::net::Use::Output && matches!(t.kind(), Kind::Chromecast | Kind::Sonos | Kind::Dlna | Kind::AirPlay)).collect();
         self.running.retain(|k, r| {
             // another delay is agreed on while it plays; everything else starts over
             let keep = want.iter().any(|w| w.key() == *k && Target { delay: r.target.delay, ..(*w).clone() } == r.target);
@@ -179,7 +179,7 @@ impl Session {
         match t.kind() {
             Kind::Chromecast => Cast::start(&t.ip, t.port, url, &t.name).map(Session::Cast),
             Kind::AirPlay => airplay(t).map(Session::AirPlay),
-            _ => { let c = t.info.get("control").ok_or("it didn't say how to control it")?.clone(); dlna(&c, url, &t.name)?; Ok(Session::Dlna(c)) }
+            _ => { let c = t.info.get("control").ok_or("it didn't say how to control it")?.clone(); let c = if t.kind() == Kind::Sonos { sonos_leader(&c, &t.ip) } else { c }; dlna(&c, url, &t.name)?; Ok(Session::Dlna(c)) }
         }
     }
     fn alive(&mut self) -> bool { match self { Session::Cast(c) => c.alive(), Session::Dlna(_) => true, Session::AirPlay(p) => p.try_wait().is_ok_and(|x| x.is_none()) } }
@@ -205,10 +205,26 @@ context.modules = [\n  {{ name = libpipewire-module-rt args = {{ nice.level = -1
 fn airplay(_: &Target) -> Result<std::process::Child, String> { Err("AirPlay isn't available on this system yet".into()) }
 
 // DLNA: UPnP AVTransport, two SOAP calls
-fn soap(control: &str, action: &str, args: &str) -> Result<(), String> {
-    let body = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID>{args}</u:{action}></s:Body></s:Envelope>");
-    ureq::post(control).header("Content-Type", "text/xml; charset=\"utf-8\"").header("SOAPACTION", &format!("\"urn:schemas-upnp-org:service:AVTransport:1#{action}\""))
-        .config().timeout_global(Some(Duration::from_secs(5))).build().send(body.as_bytes()).map(|_| ()).map_err(|e| e.to_string())
+fn soap(control: &str, action: &str, args: &str) -> Result<(), String> { ask(control, "AVTransport", action, &format!("<InstanceID>0</InstanceID>{args}")).map(|_| ()) }
+fn ask(control: &str, service: &str, action: &str, args: &str) -> Result<String, String> {
+    let body = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"urn:schemas-upnp-org:service:{service}:1\">{args}</u:{action}></s:Body></s:Envelope>");
+    ureq::post(control).header("Content-Type", "text/xml; charset=\"utf-8\"").header("SOAPACTION", &format!("\"urn:schemas-upnp-org:service:{service}:1#{action}\""))
+        .config().timeout_global(Some(Duration::from_secs(5))).build().send(body.as_bytes()).map_err(|e| e.to_string())?
+        .body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| e.to_string())
+}
+/// Sonos speakers in a group or pair only take sound through the one that leads. Asks who that is; alone, it is the speaker itself.
+fn sonos_leader(control: &str, ip: &str) -> String {
+    let base = control.split('/').take(3).collect::<Vec<_>>().join("/");
+    let groups = ask(&format!("{base}/ZoneGroupTopology/Control"), "ZoneGroupTopology", "GetZoneGroupState", "").unwrap_or_default();
+    match leader(&crate::net::xml_text(&groups), ip) { Some(at) => control.replacen(&base, &at, 1), None => control.into() }
+}
+/// "http://address:port" of the speaker that leads the group `ip` is in.
+fn leader(groups: &str, ip: &str) -> Option<String> {
+    let value = |s: &str, key: &str| Some(s.split_once(&format!(" {key}=\""))?.1.split('"').next()?.to_string());
+    let group = groups.split("<ZoneGroup ").skip(1).find(|g| g.contains(&format!("//{ip}:")))?;
+    let lead = value(&format!(" {group}"), "Coordinator")?;
+    let member = group.split('<').find(|m| m.starts_with("ZoneGroupMember") && value(m, "UUID").as_deref() == Some(&lead))?;
+    Some(value(member, "Location")?.split('/').take(3).collect::<Vec<_>>().join("/"))
 }
 fn xml(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
 fn dlna(control: &str, url: &str, name: &str) -> Result<(), String> {
@@ -372,6 +388,35 @@ mod tests {
         assert_eq!(string_field(&m, 4).as_deref(), Some(NS_RECEIVER));
         assert_eq!(json_after(&string_field(&m, 6).unwrap(), "\"transportId\":").as_deref(), Some("web-7"));
         assert_eq!(wav_header().len(), 44);
+    }
+    /// A pretend Sonos pair: the speaker asked for doesn't lead, so the other one must get the stream.
+    #[test]
+    fn sonos_group_plays_through_its_leader() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || for c in server.incoming().flatten() {
+            let mut c = c;
+            c.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            let (mut all, mut b) = (Vec::new(), [0u8; 4096]);
+            while let Ok(n) = c.read(&mut b) { if n == 0 { break; } all.extend(&b[..n]); if all.ends_with(b"</s:Envelope>") { break; } }
+            let text = String::from_utf8_lossy(&all).into_owned();
+            let groups = xml(&format!("<ZoneGroups><ZoneGroup Coordinator=\"R1\" ID=\"R1:1\"><ZoneGroupMember UUID=\"R2\" Location=\"http://127.0.0.9:1400/xml/d.xml\"/><ZoneGroupMember UUID=\"R1\" Location=\"http://127.0.0.1:{port}/xml/d.xml\"/></ZoneGroup></ZoneGroups>"));
+            let body = if text.contains("GetZoneGroupState") { groups } else { String::new() };
+            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            let _ = tx.send(text);
+        });
+        // asked for the second speaker, at this server's door
+        assert_eq!(sonos_leader(&format!("http://127.0.0.1:{port}/MediaRenderer/AVTransport/Control"), "127.0.0.9"), format!("http://127.0.0.1:{port}/MediaRenderer/AVTransport/Control"));
+        let mut t = Target { kind: "sonos".into(), name: "Room".into(), ip: "127.0.0.9".into(), ..Default::default() };
+        t.info.insert("control".into(), format!("http://127.0.0.1:{port}/MediaRenderer/AVTransport/Control"));
+        let Ok(Session::Dlna(c)) = Session::start(&t, "http://192.0.2.1:9/audiodeck.wav") else { panic!("didn't start") };
+        assert!(c.contains(&format!(":{port}/MediaRenderer")));
+        let said: Vec<String> = rx.try_iter().collect();
+        assert!(said[1].contains("service:ZoneGroupTopology:1#GetZoneGroupState") && said[1].starts_with("POST /ZoneGroupTopology/Control"));
+        assert!(said[2].contains("AVTransport:1#SetAVTransportURI") && said[2].contains("<InstanceID>0</InstanceID><CurrentURI>http://192.0.2.1:9/audiodeck.wav"));
+        assert!(said[3].contains("AVTransport:1#Play"));
+        assert_eq!(leader("<ZoneGroup Coordinator=\"A\"><ZoneGroupMember UUID=\"A\" Location=\"http://192.0.2.4:1400/x\"/>", "192.0.2.77"), None);
     }
 }
 

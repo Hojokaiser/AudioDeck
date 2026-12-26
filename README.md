@@ -2,6 +2,8 @@
 
 One control panel for every sound card, on Linux and Windows. No more separate app for each card.
 
+**[See AudioDeck and try the equalizer](https://hojokaiser.github.io/AudioDeck/)** · [Download](https://github.com/Hojokaiser/AudioDeck/releases/latest)
+
 | | |
 |---|---|
 | ![Mixer of a Sound Blaster X7: playback and recording for each input and app](docs/screenshots/mixer.png) | ![Equalizer for listening and recording](docs/screenshots/equalizer.png) |
@@ -14,7 +16,7 @@ One control panel for every sound card, on Linux and Windows. No more separate a
 - **Speakers & sockets:** a picture of your room. Click speakers to go from stereo to 7.1, play a test sound on each one and set its level. Below it, every socket in its real colour, showing what is plugged in if the card has sensors. Headsets and headphones get their own picture (over-ear, headset or in-ear, or a photo of yours); click a side to test it.
 - **Equalizer & effects:** 10 bands, bass and clarity for outputs; noise cancellation for microphones, for what you hear and for single apps; noise gate and rumble filter for microphones.
 - **Virtual 7.1:** eight speakers around you through any headphones, placed on a floor plan (Linux).
-- **Speakers on your network:** Chromecasts, AirPlay and DLNA speakers and other computers become sound outputs for any app. Chromecasts play live, about 0.15 seconds behind the computer; you set the delay you accept and see the one you get. Those that can't play live get a buffered stream instead (Linux).
+- **Speakers on your network:** Chromecast, AirPlay, Sonos and DLNA speakers, VBAN programs and other computers with AudioDeck become sound outputs for any app. Sonos is new and hasn't been tried on a real speaker yet. Chromecasts play live, about 0.15 seconds behind the computer; you set the delay you accept and see the one you get. Those that can't play live get a buffered stream instead (Linux).
 - **Quality per device:** bit depth and sample rate of each output and input.
 - **Hardware mixer:** every control the card's driver offers, as a mixing desk with vertical faders and readable names (Linux).
 - **Apps:** volume for each program and, on Linux, which device it plays on.
