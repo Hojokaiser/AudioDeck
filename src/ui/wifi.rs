@@ -17,6 +17,7 @@ impl App {
         rows.sort_by(|a, b| (a.kind(), a.name.to_lowercase()).cmp(&(b.kind(), b.name.to_lowercase())));
         let models: Vec<(String, String)> = self.finder.found().into_iter().map(|f| (Target::from_found(&f).key(), f.what)).collect();
         let mut set: Option<(Target, Use)> = None;
+        let mut change: Option<Target> = None;
         w::card(ui, &p, |ui| {
             let searching = self.finder.searching();
             let hit = w::row(ui, &p, Some("Wifi"), "Find devices on my network", Some(if searching { "Searching for 10 seconds…" } else { "Searches for 10 seconds. Nothing searches in the background." }), 130.0, |ui| {
@@ -66,8 +67,47 @@ impl App {
                         }
                     });
                 }));
+                // how a Chromecast in use gets its sound
+                let Some(t) = self.set.streams.iter().find(|x| x.key() == t.key() && x.used == Use::Output && x.kind() == Kind::Chromecast).cloned() else { continue };
+                let state = self.casts.status(&t.key()).unwrap_or_default();
+                ui.push_id((t.key(), "how"), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let segs = [("Live", false), ("Buffered", true)].map(|(label, b)| w::Seg { label, icon: None, on: t.buffered == b });
+                        if let Some(i) = w::segmented(ui, &p, 190.0, &segs) { change = Some(Target { buffered: i == 1, ..t.clone() }); }
+                        if t.buffered { return; }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Accepted delay").font(body(13.0)).color(p.text2));
+                        // while dragging only the number moves; the speaker follows when the slider is let go
+                        let id = ui.scope_id().with("delay");
+                        let mut v = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(t.accepted() as f64);
+                        let r = w::slider(ui, &p, 170.0, &mut v, &w::Range { min: 50.0, max: 1000.0, step: 10.0 }, true, "Accepted delay");
+                        ui.label(RichText::new(format!("{v:.0} ms")).font(semi(13.0)).color(p.text));
+                        if r.is_pointer_button_down_on() || r.dragged() { ui.data_mut(|d| d.insert_temp(id, v)); }
+                        else {
+                            ui.data_mut(|d| d.remove::<f64>(id));
+                            if v as u32 != t.accepted() { change = Some(Target { delay: v as u32, ..t.clone() }); }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(34.0);
+                        let late = state.of > 200 && state.late * 200 > state.of;
+                        let text = if !state.note.is_empty() { state.note.clone() }
+                            else if t.buffered { "Works with every Chromecast, about 10 seconds behind the computer.".into() }
+                            else if !state.playing { "Plays when an app uses it. Lower is quicker; higher holds up better on a busy network.".into() }
+                            else if late { format!("Delay now {} ms, but {} of the last {} pieces of sound came too late. Accept more delay if it crackles.", state.delay, state.late, state.of) }
+                            else { format!("Delay now {} ms. {}", state.delay, if state.late == 0 { "All sound arrives in time.".into() } else { format!("{} of the last {} pieces of sound came too late.", state.late, state.of) }) };
+                        ui.add(Label::new(RichText::new(text).font(body(12.5)).color(if late { p.text } else { p.text2 })).wrap());
+                    });
+                    if state.playing || !state.note.is_empty() { ui.ctx().request_repaint_after(std::time::Duration::from_secs(1)); }
+                });
             }
         });
+        if let Some(t) = change {
+            if let Some(x) = self.set.streams.iter_mut().find(|x| x.key() == t.key()) { *x = t; }
+            self.save();
+        }
         // a VBAN receiver doesn't announce itself: it is added by its address
         ui.add_space(8.0);
         w::card(ui, &p, |ui| {

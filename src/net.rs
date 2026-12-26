@@ -291,6 +291,10 @@ pub struct Target {
     pub port: u16,
     #[serde(rename = "use")]
     pub used: Use,
+    /// Chromecast: play from a buffer, seconds behind, instead of live.
+    pub buffered: bool,
+    /// Chromecast, live: how many milliseconds behind the computer the user accepts (0 = not chosen).
+    pub delay: u32,
     /// What the device said about itself (AirPlay: transport, encryption, codecs; DLNA: where to control it).
     pub info: BTreeMap<String, String>,
 }
@@ -315,7 +319,9 @@ impl Target {
     pub fn device_name(&self) -> String {
         match (self.used, self.kind()) { (Use::Input, Kind::Vban) => "VBAN (Wi-Fi)".into(), (Use::Input, _) => "Other AudioDecks (Wi-Fi)".into(), _ => format!("{} ({})", self.name, self.kind().name()) }
     }
-    pub fn from_found(f: &Found) -> Target { Target { kind: f.kind.id().into(), name: f.name.clone(), ip: f.addr.to_string(), port: f.port, used: Use::Off, info: f.info.clone() } }
+    pub fn from_found(f: &Found) -> Target { Target { kind: f.kind.id().into(), name: f.name.clone(), ip: f.addr.to_string(), port: f.port, used: Use::Off, info: f.info.clone(), ..Default::default() } }
+    /// The delay live sound is sent with.
+    pub fn accepted(&self) -> u32 { if self.delay == 0 { 150 } else { self.delay.clamp(50, 1000) } }
 }
 
 /// VBAN stream names are at most 16 bytes.

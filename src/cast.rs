@@ -2,13 +2,16 @@
 //! and tells the device to play that stream. The protocol part is the same on every system; the sound comes from
 //! the output made for the device (Linux: a PipeWire output whose sound AudioDeck records).
 //!
+//! Chromecasts get their sound live instead where they can (`streaming`); this way is what always works.
 //! A device is only woken while something plays on its output, and let go after a minute of silence.
+
+mod streaming;
 
 use crate::net::{Kind, Target};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -23,30 +26,66 @@ const LEAD: f32 = 10.0;
 
 /// One sender per Chromecast or DLNA device in use.
 #[derive(Default)]
-pub struct Casts { running: HashMap<String, (Target, Arc<AtomicBool>)>, pub errors: Arc<Mutex<Vec<String>>> }
+pub struct Casts { running: HashMap<String, Running>, pub errors: Arc<Mutex<Vec<String>>> }
+struct Running { target: Target, stop: Arc<AtomicBool>, delay: Arc<AtomicU32>, status: Arc<Mutex<Status>> }
+
+/// How a device is doing, for the user to see.
+#[derive(Debug, Clone, Default)]
+pub struct Status {
+    pub live: bool, pub playing: bool,
+    /// Milliseconds behind the computer.
+    pub delay: u32,
+    /// Pieces of the last ten seconds that came too late to be heard, and how many there were.
+    pub late: u32, pub of: u32,
+    pub note: String,
+}
+
+/// Why playing didn't start.
+pub enum Fail { /// This device can't do it this way.
+    Refused(String), /// Not now; trying again may work.
+    Now(String) }
+impl Fail { fn text(self) -> String { match self { Fail::Refused(e) | Fail::Now(e) => e } } }
+
+fn loud(block: &[u8]) -> bool { block.chunks_exact(2).any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 16) }
 
 impl Casts {
     /// Start what is new, stop what is gone. Cheap to call often.
     pub fn follow(&mut self, targets: &[Target]) {
         let want: Vec<&Target> = targets.iter().filter(|t| t.used == crate::net::Use::Output && matches!(t.kind(), Kind::Chromecast | Kind::Dlna | Kind::AirPlay)).collect();
-        self.running.retain(|k, (t, stop)| {
-            let keep = want.iter().any(|w| w.key() == *k && *w == t);
-            if !keep { stop.store(true, Relaxed); }
+        self.running.retain(|k, r| {
+            // another delay is agreed on while it plays; everything else starts over
+            let keep = want.iter().any(|w| w.key() == *k && Target { delay: r.target.delay, ..(*w).clone() } == r.target);
+            if !keep { r.stop.store(true, Relaxed); }
             keep
         });
         for t in want {
-            if self.running.contains_key(&t.key()) { continue; }
-            let stop = Arc::new(AtomicBool::new(false));
-            let (t2, s2, errors) = (t.clone(), stop.clone(), self.errors.clone());
-            let _ = std::thread::Builder::new().name("cast".into()).spawn(move || if let Err(e) = run(&t2, &s2) { errors.lock().unwrap().push(format!("{}: {e}", t2.name)); });
-            self.running.insert(t.key(), (t.clone(), stop));
+            if let Some(r) = self.running.get(&t.key()) { r.delay.store(t.accepted(), Relaxed); continue; }
+            let r = Running { target: t.clone(), stop: Default::default(), delay: Arc::new(AtomicU32::new(t.accepted())), status: Default::default() };
+            let (t2, s2, d2, st2, errors) = (t.clone(), r.stop.clone(), r.delay.clone(), r.status.clone(), self.errors.clone());
+            let _ = std::thread::Builder::new().name("cast".into()).spawn(move || if let Err(e) = run(&t2, &s2, &d2, &st2) { errors.lock().unwrap().push(format!("{}: {e}", t2.name)); });
+            self.running.insert(t.key(), r);
         }
     }
+    pub fn status(&self, key: &str) -> Option<Status> { self.running.get(key).map(|r| r.status.lock().unwrap().clone()) }
 }
-impl Drop for Casts { fn drop(&mut self) { for (_, s) in self.running.values() { s.store(true, Relaxed); } } }
+impl Drop for Casts { fn drop(&mut self) { for r in self.running.values() { r.stop.store(true, Relaxed); } } }
 
 /// Records the device's output; while there is sound, the device plays it from our stream.
-fn run(t: &Target, stop: &AtomicBool) -> Result<(), String> { run_from(t, &format!("audiodeck-cast-{}", t.node()), stop) }
+fn run(t: &Target, stop: &AtomicBool, delay: &AtomicU32, status: &Mutex<Status>) -> Result<(), String> {
+    let source = format!("audiodeck-cast-{}", t.node());
+    if t.kind() == Kind::Chromecast {
+        if !t.buffered {
+            match streaming::run(t, &source, stop, delay, status) {
+                Ok(()) => return Ok(()),
+                Err(Fail::Now(e)) => return Err(e),
+                Err(Fail::Refused(e)) => *status.lock().unwrap() = Status { note: format!("Live doesn't work here: {e}. It plays Buffered instead."), ..Default::default() },
+            }
+        }
+        // a delay this long can't be made up for by a video player
+        streaming::tell_system(&t.node(), 0);
+    }
+    run_from(t, &source, stop)
+}
 fn run_from(t: &Target, source: &str, stop: &AtomicBool) -> Result<(), String> {
     let mut rec = Recorder::open(source, CHANNELS as u8, BLOCK)?;
     let listeners: Listeners = Default::default();
@@ -82,7 +121,7 @@ fn run_from(t: &Target, source: &str, stop: &AtomicBool) -> Result<(), String> {
         let result = loop {
             if stop.load(Relaxed) { break Ok(()); }
             if !rec.read(&mut block) { break Err("the sound stopped".to_string()); }
-            if block.chunks_exact(2).any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 16) { *last_sound.lock().unwrap() = Some(Instant::now()); }
+            if loud(&block) { *last_sound.lock().unwrap() = Some(Instant::now()); }
             let data = Arc::new(block.clone());
             listeners.lock().unwrap().retain(|tx| !matches!(tx.try_send(data.clone()), Err(mpsc::TrySendError::Disconnected(_))));
         };
@@ -187,9 +226,23 @@ const NS_MEDIA: &str = "urn:x-cast:com.google.cast.media";
 /// Google's Default Media Receiver, which plays a stream from an address.
 const PLAYER: &str = "CC1AD845";
 
-struct Cast { tls: rustls::StreamOwned<rustls::ClientConnection, TcpStream>, app: String, ping: Instant, alive: bool }
+struct Cast {
+    tls: rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
+    /// The receiver program we started, and where to talk to it.
+    id: &'static str, app: String, session: String,
+    ping: Instant, alive: bool, taken: bool, greeted: bool,
+}
 impl Cast {
+    /// Plays the stream at `url`.
     fn start(ip: &str, port: u16, url: &str, name: &str) -> Result<Cast, String> {
+        let mut c = Cast::launch(ip, port, PLAYER).map_err(Fail::text)?;
+        let app = c.app.clone();
+        c.send(&app, NS_CONNECTION, r#"{"type":"CONNECT"}"#)?;
+        let title = name.replace(['"', '\\'], "");
+        c.send(&app, NS_MEDIA, &format!(r#"{{"type":"LOAD","requestId":2,"autoplay":true,"media":{{"contentId":"{url}","streamType":"LIVE","contentType":"audio/wav","metadata":{{"metadataType":0,"title":"AudioDeck → {title}"}}}}}}"#))?;
+        Ok(c)
+    }
+    fn connect(ip: &str, port: u16, id: &'static str) -> Result<Cast, String> {
         let addr: IpAddr = ip.parse().map_err(|_| "no address")?;
         let tcp = TcpStream::connect_timeout(&(addr, if port == 0 { 8009 } else { port }).into(), Duration::from_secs(5)).map_err(|e| e.to_string())?;
         // the secure handshake gets its time; afterwards reading only waits a moment
@@ -198,21 +251,25 @@ impl Cast {
         let mut tcp = tcp;
         while conn.is_handshaking() { conn.complete_io(&mut tcp).map_err(|e| e.to_string())?; }
         tcp.set_read_timeout(Some(Duration::from_millis(200))).map_err(|e| e.to_string())?;
-        let mut c = Cast { tls: rustls::StreamOwned::new(conn, tcp), app: String::new(), ping: Instant::now(), alive: true };
-        c.send("receiver-0", NS_CONNECTION, r#"{"type":"CONNECT"}"#)?;
-        c.send("receiver-0", NS_RECEIVER, &format!(r#"{{"type":"LAUNCH","appId":"{PLAYER}","requestId":1}}"#))?;
+        Ok(Cast { tls: rustls::StreamOwned::new(conn, tcp), id, app: String::new(), session: String::new(), ping: Instant::now(), alive: true, taken: false, greeted: false })
+    }
+    /// Starts one of Google's receiver programs on the device.
+    fn launch(ip: &str, port: u16, id: &'static str) -> Result<Cast, Fail> {
+        let mut c = Cast::connect(ip, port, id).map_err(Fail::Now)?;
+        c.send("receiver-0", NS_CONNECTION, r#"{"type":"CONNECT"}"#).map_err(Fail::Now)?;
+        c.send("receiver-0", NS_RECEIVER, &format!(r#"{{"type":"LAUNCH","appId":"{id}","requestId":1}}"#)).map_err(Fail::Now)?;
         // wait until the player runs, and learn where to talk to it
         let begin = Instant::now();
-        while c.app.is_empty() && begin.elapsed() < Duration::from_secs(15) {
-            if let Some((ns, payload)) = c.receive()? && ns == NS_RECEIVER && payload.contains(PLAYER) {
+        while c.app.is_empty() && begin.elapsed() < Duration::from_secs(25) {
+            let Some((ns, payload)) = c.receive().map_err(Fail::Now)? else { continue };
+            if ns != NS_RECEIVER { continue; }
+            if payload.contains("LAUNCH_ERROR") { return Err(Fail::Refused("the device doesn't have the program for it".into())); }
+            if payload.contains(id) {
                 c.app = json_after(&payload, "\"transportId\":").unwrap_or_default();
+                c.session = json_after(&payload, "\"sessionId\":").unwrap_or(c.app.clone());
             }
         }
-        if c.app.is_empty() { return Err("the player didn't start".into()); }
-        let app = c.app.clone();
-        c.send(&app, NS_CONNECTION, r#"{"type":"CONNECT"}"#)?;
-        let title = name.replace(['"', '\\'], "");
-        c.send(&app, NS_MEDIA, &format!(r#"{{"type":"LOAD","requestId":2,"autoplay":true,"media":{{"contentId":"{url}","streamType":"LIVE","contentType":"audio/wav","metadata":{{"metadataType":0,"title":"AudioDeck → {title}"}}}}}}"#))?;
+        if c.app.is_empty() { return Err(Fail::Now("the player didn't start".into())); }
         Ok(c)
     }
     fn send(&mut self, to: &str, ns: &str, payload: &str) -> Result<(), String> {
@@ -256,13 +313,13 @@ impl Cast {
         if self.ping.elapsed() > Duration::from_secs(5) { self.ping = Instant::now(); let _ = self.send("receiver-0", NS_HEARTBEAT, r#"{"type":"PING"}"#); }
         while let Ok(Some((ns, p))) = self.receive() {
             // another app took over the device
-            if ns == NS_RECEIVER && p.contains("RECEIVER_STATUS") && !p.contains(PLAYER) { self.alive = false; }
+            if ns == NS_RECEIVER && p.contains("RECEIVER_STATUS") && !p.contains(self.id) { self.alive = false; self.taken = true; }
         }
         self.alive
     }
     fn end(mut self) {
-        let app = self.app.clone();
-        let _ = self.send("receiver-0", NS_RECEIVER, &format!(r#"{{"type":"STOP","sessionId":"{app}","requestId":3}}"#));
+        let (app, session) = (self.app.clone(), self.session.clone());
+        let _ = self.send("receiver-0", NS_RECEIVER, &format!(r#"{{"type":"STOP","sessionId":"{session}","requestId":3}}"#));
         let _ = self.send(&app, NS_CONNECTION, r#"{"type":"CLOSE"}"#);
     }
 }

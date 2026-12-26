@@ -398,6 +398,7 @@ dependencies = [
  "mdns-sd",
  "resvg",
  "rfd",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

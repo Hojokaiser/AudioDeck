@@ -14,6 +14,7 @@ One control panel for every sound card, on Linux and Windows. No more separate a
 - **Speakers & sockets:** a picture of your room. Click speakers to go from stereo to 7.1, play a test sound on each one and set its level. Below it, every socket in its real colour, showing what is plugged in if the card has sensors. Headsets and headphones get their own picture (over-ear, headset or in-ear, or a photo of yours); click a side to test it.
 - **Equalizer & effects:** 10 bands, bass and clarity for outputs; noise cancellation for microphones, for what you hear and for single apps; noise gate and rumble filter for microphones.
 - **Virtual 7.1:** eight speakers around you through any headphones, placed on a floor plan (Linux).
+- **Speakers on your network:** Chromecasts, AirPlay and DLNA speakers and other computers become sound outputs for any app. Chromecasts play live, about 0.15 seconds behind the computer; you set the delay you accept and see the one you get. Those that can't play live get a buffered stream instead (Linux).
 - **Quality per device:** bit depth and sample rate of each output and input.
 - **Hardware mixer:** every control the card's driver offers, as a mixing desk with vertical faders and readable names (Linux).
 - **Apps:** volume for each program and, on Linux, which device it plays on.
@@ -58,4 +59,4 @@ The X7 tells what is plugged into its front sockets (headphones and microphone).
 
 ## Licences
 
-AudioDeck: MIT. Fonts included: [Inter](assets/fonts/Inter-LICENSE.txt) (OFL) and [Material Design Icons](assets/fonts/MDI-LICENSE.txt). Noise cancellation on Linux: [RNNoise](https://github.com/xiph/rnnoise) (BSD). Virtual 7.1: [KEMAR measurements](https://sound.media.mit.edu/resources/KEMAR.html) by Bill Gardner and Keith Martin, MIT Media Lab, free to use when they are named.
+AudioDeck: MIT. Fonts included: [Inter](assets/fonts/Inter-LICENSE.txt) (OFL) and [Material Design Icons](assets/fonts/MDI-LICENSE.txt). Noise cancellation on Linux: [RNNoise](https://github.com/xiph/rnnoise) (BSD). Live Chromecast sound follows the protocol described in Google's open source [openscreen](https://chromium.googlesource.com/openscreen/) library. Virtual 7.1: [KEMAR measurements](https://sound.media.mit.edu/resources/KEMAR.html) by Bill Gardner and Keith Martin, MIT Media Lab, free to use when they are named.
