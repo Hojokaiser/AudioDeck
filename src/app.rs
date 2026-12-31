@@ -66,7 +66,8 @@ impl Default for Settings {
 fn settings_file() -> PathBuf { profile::data_dir().join("settings.json") }
 
 #[derive(Default, Clone)]
-pub struct Args { pub device: Option<String>, pub skin: Option<String>, pub page: Option<String>, pub preview: Vec<(String, Val)>, pub screenshot: Option<PathBuf>, pub size: Option<[f32; 2]> }
+pub struct Args { /// The first window, which looks after the network speakers.
+    pub first: bool, pub device: Option<String>, pub skin: Option<String>, pub page: Option<String>, pub preview: Vec<(String, Val)>, pub screenshot: Option<PathBuf>, pub size: Option<[f32; 2]> }
 
 /// Where the user's own picture of a device is kept.
 pub const PICTURE: &str = "devicePicture";
@@ -115,7 +116,11 @@ pub struct App {
     /// How loud everything on screen is.
     pub meter: system::meter::Meter,
     pub finder: crate::net::Finder,
+    /// When a speaker that moved was last looked for.
+    pub looked: Option<Instant>,
     pub casts: crate::cast::Casts,
+    #[cfg(target_os = "linux")]
+    outputs: crate::outputs::Outputs,
     pub spectrum: crate::system::spectrum::Spectrum,
     /// Whether any sound is heard in this frame.
     pub moving: bool,
@@ -139,14 +144,18 @@ impl App {
     pub fn new(cc: &eframe::CreationContext, args: Args) -> App {
         let ctx = cc.egui_ctx.clone();
         theme::install_fonts(&ctx);
-        let set: Settings = profile::load_json(&settings_file()).unwrap_or_default();
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut set: Settings = profile::load_json(&settings_file()).unwrap_or_default();
+        // on Windows a network speaker plays whatever the computer plays: never by itself after a start. Your groups stay in the list.
+        #[cfg(windows)]
+        { set.streams.retain(|t| t.kind() == crate::net::Kind::Theater); for t in &mut set.streams { t.used = crate::net::Use::Off; } }
         let wake = |c: &Context| { let c = c.clone(); move || c.request_repaint() };
         let pal = Palette::new(&Skin::default());
         let mut app = App {
             system: System::start(wake(&ctx)), effects: Effects::start(wake(&ctx)), fx: crate::effects::support(), st: Default::default(), raw: Default::default(), screens: Default::default(), sent: None, sent_at: None, moved: Default::default(),
             #[cfg(target_os = "linux")] routes: crate::routes::Routes::start(), #[cfg(target_os = "linux")] routed: None,
             set, saved: None, lib: Library::default(), devices: vec![], dev: None, status: Status::Connecting, hub: Hub::default(), panels: IndexMap::new(), panel_errors: IndexMap::new(), nav: AppNav::default(), presets: vec![],
-            followed: None, meter: system::meter::Meter::new(wake(&ctx)), finder: crate::net::Finder::new(wake(&ctx)), casts: Default::default(), spectrum: Default::default(), moving: false, page: args.page.clone().unwrap_or_default(), skins: vec![], skin: Skin::default(), pal, images: Images::default(), jobs: channel(), toasts: vec![], confirm: None, speaker: None, layout: Default::default(), catalog: Catalog::default(), edit: Edit::default(), drawn: vec![], titled: false, jacks: None, pages: Default::default(), started: Instant::now(), args, ctx,
+            followed: None, meter: system::meter::Meter::new(wake(&ctx)), finder: crate::net::Finder::new(wake(&ctx)), looked: None, casts: Default::default(), #[cfg(target_os = "linux")] outputs: Default::default(), spectrum: Default::default(), moving: false, page: args.page.clone().unwrap_or_default(), skins: vec![], skin: Skin::default(), pal, images: Images::default(), jobs: channel(), toasts: vec![], confirm: None, speaker: None, layout: Default::default(), catalog: Catalog::default(), edit: Edit::default(), drawn: vec![], titled: false, jacks: None, pages: Default::default(), started: Instant::now(), args, ctx,
         };
         app.rescan();
         app.watch();
@@ -165,11 +174,14 @@ impl App {
         let (tx, ctx) = (self.jobs.0.clone(), self.ctx.clone());
         let roots: Vec<PathBuf> = self.lib.roots.iter().map(|r| r.1.clone()).collect();
         std::thread::spawn(move || {
-            let look = || (hardware_print(), files_print(&roots));
-            let mut last = look();
+            let (mut last, mut round) = ((hardware_print(), files_print(&roots)), 0u32);
             loop {
                 std::thread::sleep(Duration::from_secs(2));
-                let now = look();
+                // "Quit AudioDeck" in the tray
+                if crate::tray::quitting() { ctx.send_viewport_cmd(ViewportCommand::Close); ctx.request_repaint(); return; }
+                // reading through the profile files is more work, on an old hard disk above all
+                round += 1;
+                let now = (hardware_print(), if round % 3 == 0 { files_print(&roots) } else { last.1 });
                 if now == last { continue; }
                 if tx.send(Box::new(|a: &mut App| { a.images.forget_changed(); a.rescan() })).is_err() { return; }
                 ctx.request_repaint();
@@ -184,7 +196,22 @@ impl App {
         if !self.set.check_community || self.pages.asked { return; }
         self.pages.asked = true;
         let u = self.library_url();
-        self.spawn(move || crate::packs::fetch_index(&u), |a, r| a.pages.packs = Some(r));
+        self.spawn(move || crate::packs::fetch_index(&u), |a, r| {
+            a.pages.packs = Some(r);
+            a.component_news();
+            // told once for each update; the dot beside Settings stays
+            let new = a.pages.updates.iter().map(|u| format!("{} {}", u.0, u.1)).collect::<Vec<_>>().join(", ");
+            if new.is_empty() || a.set.prefs.get("components:told") == Some(&new) { return; }
+            let names: Vec<&str> = a.pages.updates.iter().map(|u| crate::components::get(u.0).name).collect();
+            let text = format!("Update available: {}. See Settings, Components.", names.join(", "));
+            a.toast(text, false);
+            a.set.prefs.insert("components:told".into(), new);
+            a.save();
+        });
+    }
+    /// Which components the library has a newer version of.
+    pub fn component_news(&mut self) {
+        self.pages.updates = match &self.pages.packs { Some(Ok(i)) => crate::components::newer(i), _ => vec![] };
     }
     /// The shared profile for the open device, if it has none yet.
     pub fn offered(&self) -> Option<crate::packs::PackInfo> {
@@ -555,14 +582,20 @@ impl App {
     fn sound_modules(&self) -> String {
         // moving a virtual speaker counts when it is let go: every change starts the filters anew
         if self.sent.is_some() && self.ctx.input(|i| i.pointer.any_down()) { return self.sent.as_ref().unwrap().2.clone(); }
-        let mut s = crate::net::pipewire_modules(&self.set.streams, self.set.visible);
+        // those AudioDeck feeds live with the window, see `outputs`
+        let sent: Vec<crate::net::Target> = self.set.streams.iter().filter(|t| !(t.used == crate::net::Use::Output && t.kind().fed())).cloned().collect();
+        let mut s = crate::net::pipewire_modules(&sent, self.set.visible);
         for e in self.st.endpoints.iter().filter(|e| e.dir == Dir::Out) {
             if let Some(x) = self.set.surround.get(&crate::effects::key(e)).filter(|x| x.on) { s.push_str(&crate::components::surround::module(&e.id, &e.name, x)); }
         }
         s
     }
     #[cfg(windows)]
-    fn sound_modules(&self) -> String { String::new() }
+    fn sound_modules(&self) -> String {
+        if self.set.surround.values().all(|x| !x.on) { return String::new(); }
+        if self.sent.is_some() && self.ctx.input(|i| i.pointer.any_down()) { return self.sent.as_ref().unwrap().2.clone(); }
+        self.st.endpoints.iter().filter(|e| e.dir == Dir::Out).filter_map(|e| { let x = self.set.surround.get(&crate::effects::key(e)).filter(|x| x.on)?; Some(crate::components::surround::commands(&e.id, &e.name, x)) }).collect()
+    }
 
     // ---------------------------------------------------------------- drawing
     pub fn status_text(&self) -> (String, Color32) {
@@ -614,7 +647,6 @@ impl App {
     }
     pub fn refresh(&mut self) { if let Some(s) = &self.hub.session { s.refresh(); } self.system.refresh(); }
     pub fn variant_picker(&mut self, ui: &mut Ui) { self.with_ctx(|c| c.variants(ui, false)); }
-    pub fn has_speakers_page(&self) -> bool { self.panels.values().any(|p| p.sections.iter().any(|s| s.controls.iter().any(|c| c.kind == "speakers"))) }
 
     fn sidebar(&mut self, ui: &mut Ui) {
         let p = self.pal.clone();
@@ -644,38 +676,41 @@ impl App {
         ui.add_space(8.0);
 
         // the bottom left corner has its own room below the menu, which scrolls above it
-        let corner = if self.edit.on { 0.0 } else { qr_size(ui.ctx().pixels_per_point()).1 };
+        let corner = if self.edit.on { 0.0 } else { qr_size(ui, 2.0).1 };
         let menu = if self.edit.on { ui.available_height() } else { (full.bottom() - EDGE - corner - 10.0 - ui.cursor().top()).max(0.0) };
         ScrollArea::vertical().auto_shrink(false).max_height(menu).show(ui, |ui| self.side_list(ui));
         if !self.edit.on { self.web_corner(ui, Rect::from_min_max(pos2(full.left() + 18.0, full.bottom() - EDGE - corner), pos2(full.right() - 18.0, full.bottom() - EDGE))); }
     }
 
-    /// AudioDeck's own page: a QR code for a phone, and the same places as buttons.
+    /// AudioDeck's own page: a small, soft QR code for a phone, and beside it two quiet lines. Pointed at, the code shows large.
     fn web_corner(&self, ui: &mut Ui, room: Rect) {
         let p = &self.pal;
-        let ppp = ui.ctx().pixels_per_point();
-        let (dot, size) = qr_size(ppp);
-        let at = |v: f32| (v * ppp).round() / ppp;
-        let code = Rect::from_min_size(pos2(at(room.left()), at(room.bottom() - size)), Vec2::splat(size));
-        let open = |ui: &Ui, id: &str| ui.ctx().open_url(OpenUrl::new_tab(format!("{HOMEPAGE}#{id}")));
-        let beside = Rect::from_min_max(pos2(code.right() + 8.0, code.top()), pos2(room.right(), code.bottom()));
-        ui.scope_builder(UiBuilder::new().max_rect(beside).id_salt("page"), |ui| {
-            ui.spacing_mut().item_spacing.y = size - 2.0 * 34.0;
-            for (id, text, icon, tip) in [("coffee", "Coffee", "CoffeeOutline", "Buy me a coffee through PayPal, on AudioDeck's web page"), ("get", "Download", "Download", "The newest version, on AudioDeck's web page")] {
-                if w::button_w(ui, p, text, Some(icon), false, Some(beside.width())).on_hover_text(tip).clicked() { open(ui, id); }
-            }
+        let link = |ui: &mut Ui, to: String, text: &str, icon: &str, line: f32| {
+            let g = ui.painter().layout_no_wrap(text.into(), body(12.0), Color32::PLACEHOLDER);
+            let rect = Rect::from_min_size(pos2(room.left() + room.height() + 14.0, room.center().y - 24.0 + line * 24.0), vec2(g.size().x + 20.0, 24.0));
+            let r = ui.interact(rect, ui.scope_id().with(text), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            r.widget_info(|| WidgetInfo::labeled(Role::Link, true, text));
+            let c = if r.hovered() || r.has_focus() { p.text } else { p.text3 };
+            w::icon_at(ui.painter(), pos2(rect.left() + 7.0, rect.center().y), icon, 14.0, c);
+            ui.painter().galley(pos2(rect.left() + 20.0, rect.center().y - g.size().y / 2.0), g, c);
+            if r.has_focus() { ui.painter().rect_stroke(rect.expand2(vec2(4.0, 0.0)), 4.0, Stroke::new(1.0, p.a), StrokeKind::Outside); }
+            if r.clicked() { ui.ctx().open_url(OpenUrl::new_tab(to)); }
+            r
+        };
+        let made = crate::credit::credit();
+        let code = Rect::from_min_size(room.min, Vec2::splat(room.height()));
+        qr(ui, code.min, 2.0, Color32::from_gray(if p.dark { 205 } else { 255 }));
+        let r = ui.interact(code, ui.scope_id().with("qr"), Sense::hover());
+        r.on_hover_ui(|ui| {
+            ui.vertical_centered(|ui| {
+                ui.set_max_width(180.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(qr_size(ui, 4.0).1), Sense::hover());
+                qr(ui, r.min, 4.0, Color32::WHITE);
+                w::caption(ui, p, "Scan it with your phone");
+            });
         });
-        let r = ui.interact(code, ui.scope_id().with("qr"), Sense::click());
-        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Buy me a coffee, and download"));
-        ui.painter().rect_filled(code, 6.0, Color32::from_gray(222));
-        let first = pos2(at(code.center().x - dot * QR.len() as f32 / 2.0), at(code.center().y - dot * QR.len() as f32 / 2.0));
-        for (y, row) in QR.iter().enumerate() {
-            for x in (0..QR.len()).filter(|x| row >> (QR.len() - 1 - x) & 1 == 1) {
-                ui.painter().rect_filled(Rect::from_min_size(first + vec2(x as f32, y as f32) * dot, Vec2::splat(dot)), 0.0, Color32::BLACK);
-            }
-        }
-        if r.has_focus() || r.hovered() { ui.painter().rect_stroke(code, 6.0, Stroke::new(2.0, p.a), StrokeKind::Outside); }
-        if r.on_hover_text("Scan it with your phone, or click it: AudioDeck's web page, to buy me a coffee or download AudioDeck").on_hover_cursor(CursorIcon::PointingHand).clicked() { open(ui, "coffee"); }
+        link(ui, made.coffee.clone(), "Buy me a coffee", "CoffeeOutline", 0.0).on_hover_text("Through PayPal, if you enjoy AudioDeck");
+        link(ui, format!("{}#get", made.page), "Download", "Download", 1.0).on_hover_text("The newest version, on AudioDeck's web page");
     }
 
     fn device_card(&mut self, ui: &mut Ui) {
@@ -827,7 +862,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.pump();
         let p = self.pal.clone();
         Panel::left("side").exact_size(276.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.rail).inner_margin(Margin::symmetric(18, 16))).show(ui, |ui| self.sidebar(ui));
@@ -855,12 +890,13 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         if self.edit.on { self.finish_edit(&ctx); }
         let hidden = ctx.input(|i| i.viewport().minimized == Some(true) || i.viewport().occluded == Some(true));
+        self.system.rest(hidden);
         self.follow_network();
-        if !hidden && self.meter.frame() { ctx.request_repaint_after(system::meter::redraw_after(std::mem::take(&mut self.moving))); }
+        if !hidden && self.meter.frame() { ctx.request_repaint_after(system::meter::redraw_after(std::mem::take(&mut self.moving), frame.info().cpu_usage)); }
         self.overlays(&ctx);
         self.screenshot(&ctx);
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { if self.saved.is_some() { self.save_now(); } self.pages.teach.stop(); }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { if self.saved.is_some() { self.save_now(); } self.pages.teach.stop(); self.casts.close(); }
 }
 
 fn hardware_print() -> String {
@@ -899,14 +935,34 @@ impl App {
     /// While "Detect" searches, a device in use that turns up at a new address is followed there. Nothing searches otherwise.
     fn follow_network(&mut self) {
         self.finder.visible(self.set.visible && self.args.screenshot.is_none());
-        if self.args.screenshot.is_none() { self.casts.follow(&self.set.streams); }
+        if self.args.first {
+            #[cfg(target_os = "linux")]
+            if self.fx == Support::Yes {
+                let fed: Vec<crate::net::Target> = self.set.streams.iter().filter(|t| t.used == crate::net::Use::Output && t.kind().fed()).cloned().collect();
+                self.outputs.set(crate::net::pipewire_modules(&fed, false));
+            }
+            self.casts.follow(&self.set.streams);
+        }
+        // one that can't be reached may have moved: Google groups do that whenever another speaker leads them
+        if self.casts.lost() && !self.finder.searching() && self.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+            self.looked = Some(Instant::now());
+            self.finder.detect(8);
+        }
         let Some(left) = self.finder.tick() else { return };
         let mut changed = false;
         for f in self.finder.found() {
             let new = crate::net::Target::from_found(&f);
             if let Some(t) = self.set.streams.iter_mut().find(|t| t.key() == new.key()) && (t.ip != new.ip || t.port != new.port || t.info != new.info) {
-                (t.ip, t.port, t.info) = (new.ip, new.port, new.info);
+                (t.ip, t.port, t.info) = (new.ip.clone(), new.port, new.info.clone());
                 changed = true;
+            }
+            if f.kind != crate::net::Kind::Chromecast { continue; }
+            let now = crate::net::Member::of(&f, &self.finder.zone(&f));
+            for m in self.set.streams.iter_mut().flat_map(|t| &mut t.members).filter(|m| m.same(&now)) {
+                let mut now = crate::net::Member { place: m.place.clone(), later: m.later, ..now.clone() };
+                // who is in a Google group comes a moment after the group itself
+                if now.inside.is_empty() { (now.inside, now.what) = (m.inside.clone(), if f.zone() { m.what.clone() } else { now.what }); }
+                if *m != now { *m = now; changed = true; }
             }
         }
         if changed { self.save(); }
@@ -914,21 +970,26 @@ impl App {
     }
 }
 
-/// How far the corner with the QR code stays from the window's bottom edge.
-const EDGE: f32 = 8.0;
-/// The size of one QR module in whole screen pixels, and of the whole code, as tall as the two buttons beside it.
-fn qr_size(ppp: f32) -> (f32, f32) {
-    let (tall, modules) = (2.0 * 34.0 + 6.0, QR.len() as f32 + 4.0);
-    let dot = (tall * ppp / modules).round().max(2.0) / ppp;
-    (dot, (dot * modules).max(tall))
+/// How far the line with the coffee link stays from the window's bottom edge.
+const EDGE: f32 = 12.0;
+/// Of the QR code: one module, in whole screen pixels so that phones read it well, and all of it with its margin.
+fn qr_size(ui: &Ui, dot: f32) -> (f32, f32) {
+    let ppp = ui.ctx().pixels_per_point();
+    let dot = (dot * ppp).round().max(2.0) / ppp;
+    (dot, dot * (crate::credit::credit().qr.split(' ').count() as f32 + 8.0))
 }
-/// AudioDeck's web page; its sections are `coffee` and `get`.
-const HOMEPAGE: &str = "https://hojokaiser.github.io/AudioDeck/";
-/// The QR code of `HOMEPAGE#coffee`: one number per row, the highest bit on the left.
-/// Make a new one when the address changes.
-const QR: [u32; 29] = [
-    0x1fc96e7f, 0x1053a841, 0x175f4d5d, 0x174e675d, 0x1750705d, 0x105a6641, 0x1fd5557f, 0x00196c00,
-    0x1a649276, 0x1e2639c9, 0x137c1e6e, 0x17a09076, 0x0451fdcb, 0x160f0380, 0x11fd806f, 0x0f35e93a,
-    0x165b2982, 0x093cd9e9, 0x1654d523, 0x04bb6e53, 0x134bd1f4, 0x00191117, 0x1fd01952, 0x1049b51f,
-    0x17418df2, 0x175d027e, 0x1747c29d, 0x1051afa2, 0x1fd501ca,
-];
+fn qr(ui: &Ui, at: Pos2, dot: f32, paper: Color32) {
+    let ppp = ui.ctx().pixels_per_point();
+    let (dot, size) = qr_size(ui, dot);
+    let at = pos2((at.x * ppp).round() / ppp, (at.y * ppp).round() / ppp);
+    ui.painter().rect_filled(Rect::from_min_size(at, Vec2::splat(size)), 6.0, paper);
+    // one shape for all modules: hundreds of single ones would cost an older computer time in every frame
+    let mut all = egui::Mesh::default();
+    let code: Vec<u32> = crate::credit::credit().qr.split(' ').filter_map(|x| u32::from_str_radix(x, 16).ok()).collect();
+    for (y, row) in code.iter().enumerate() {
+        for x in (0..code.len()).filter(|x| row >> (code.len() - 1 - x) & 1 == 1) {
+            all.add_colored_rect(Rect::from_min_size(at + (vec2(x as f32, y as f32) + Vec2::splat(4.0)) * dot, Vec2::splat(dot)), Color32::BLACK);
+        }
+    }
+    ui.painter().add(all);
+}

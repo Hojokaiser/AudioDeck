@@ -199,6 +199,8 @@ context.modules = [\n  { name = libpipewire-module-rt args = { nice.level = -11 
 /// Equalizer APO commands. Devices are selected by their GUID.
 pub fn apo_config(active: &[(&Endpoint, &Chain)]) -> String {
     let mut s = String::from("# Written by AudioDeck: the equalizer and effects you switched on. Changes are overwritten.\r\n");
+    // Virtual 7.1 comes first: the equalizer then works on what the ears get
+    if cfg!(windows) { s.push_str(&extra()); }
     // an app's own equalizer needs PipeWire; Windows has no way to put one app's sound through a filter
     for (e, c) in active.iter().filter(|x| !is_app(x.0)) {
         let guid = e.id.rsplit_once('.').map_or(&*e.id, |x| x.1);
@@ -250,6 +252,8 @@ mod imp {
     /// Effects are switched on: AudioDeck has to start them at login.
     pub fn wanted() -> bool { conf().exists() }
     fn ok(cmd: &str, args: &[&str]) -> bool { Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) }
+    /// "Quit AudioDeck": the effects end too, until AudioDeck or the computer starts again. (In a Flatpak the helper sees that itself.)
+    pub fn rest() { if !flatpak() && unit().exists() { ok("systemctl", &["--user", "stop", UNIT]); } }
     fn which(p: &str) -> Option<PathBuf> { std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(p)).find(|f| f.is_file()) }
 
     pub fn support() -> Support {
@@ -336,7 +340,7 @@ mod imp {
                     let mut c = Command::new(exe);
                     c.arg("--effects").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
                     unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::setsid(); Ok(()) }); }
-                    c.spawn().map_err(|e| format!("The effects couldn't be started: {e}"))?;
+                    crate::apart(c).map_err(|e| format!("The effects couldn't be started: {e}"))?;
                     started = Some(Instant::now());
                 }
                 std::thread::sleep(Duration::from_millis(300));
@@ -351,7 +355,7 @@ mod imp {
             let Some(_lock) = lock() else { return 0 };
             let _ = std::fs::write(helper_version(), VERSION);
             let (mut tries, mut last) = (0, None);
-            while conf().exists() && current() {
+            while conf().exists() && current() && !crate::tray::quitting() {
                 let now = std::fs::read(stamp()).ok();
                 if now != last { tries = 0; last = now.clone(); }
                 let mut c = crate::system::pipewire();
@@ -376,7 +380,7 @@ mod imp {
                     }
                     // it ends when the sound server restarts: try again until that is back
                     if !matches!(child.try_wait(), Ok(None)) { std::thread::sleep(Duration::from_secs(2)); break; }
-                    if !conf().exists() || std::fs::read(stamp()).ok() != now || !current() {
+                    if !conf().exists() || std::fs::read(stamp()).ok() != now || !current() || crate::tray::quitting() {
                         unsafe { libc::kill(child.id() as i32, libc::SIGTERM); }
                         let _ = child.wait();
                         break;
@@ -408,9 +412,18 @@ mod imp {
     }
     pub fn support() -> Support { if dir().is_some() { Support::Yes } else { Support::NeedsApo } }
     pub fn apply(active: &[(&Endpoint, &Chain)]) -> Result<(), String> {
-        if active.is_empty() && !dir().is_some_and(|d| d.join("audiodeck.txt").exists()) { return Ok(()); }
+        if active.is_empty() && extra().is_empty() && !dir().is_some_and(|d| d.join("audiodeck.txt").exists()) { return Ok(()); }
         let d = dir().ok_or("Equalizer APO isn't installed")?;
         let e = |e: std::io::Error| format!("Equalizer APO's settings can't be changed: {e}");
+        if !extra().is_empty() {
+            use crate::components::surround::{FOLDER, files};
+            static WRITTEN: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            if WRITTEN.get().is_none() {
+                std::fs::create_dir_all(d.join(FOLDER)).map_err(e)?;
+                for (n, b) in files() { let f = d.join(FOLDER).join(n); if std::fs::read(&f).ok().as_ref() != Some(&b) { std::fs::write(f, b).map_err(e)?; } }
+                let _ = WRITTEN.set(());
+            }
+        }
         std::fs::write(d.join("audiodeck.txt"), apo_config(active)).map_err(e)?;
         // the main config keeps whatever the user has; we only add one line
         let main = d.join("config.txt");
@@ -430,7 +443,7 @@ pub use imp::support;
 #[cfg(target_os = "linux")]
 pub use imp::own::helper;
 #[cfg(target_os = "linux")]
-pub use imp::{flatpak, wanted};
+pub use imp::{flatpak, rest, wanted};
 
 /// Applies effects on a background thread.
 pub struct Effects { tx: std::sync::mpsc::Sender<(Vec<Endpoint>, Chains, String)>, pub errors: std::sync::mpsc::Receiver<String> }

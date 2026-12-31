@@ -38,7 +38,8 @@ with tempfile.TemporaryDirectory() as t:
     for p in (here / "portable").glob("appicon_*.png"):
         shutil.copy(p, info)
     shutil.copy(here / "portable/help.html", app)
-    shutil.copy(here.parent.parent / "LICENSE", src / "LICENSE.txt")
+    for n in ("LICENSE", "NOTICE"):
+        shutil.copy(here.parent.parent / n, src / f"{n}.txt")
     shutil.copy(here / "portable/launcher.nsi", src / "AudioDeckPortable.nsi")
     compile(src / "AudioDeckPortable.nsi", f"-DVERSION={version}", f"-DNUMBERS={numbers}", f"-DICON={icon}", f"-DOUT={app / 'AudioDeckPortable.exe'}")
 
@@ -56,8 +57,9 @@ with tempfile.TemporaryDirectory() as t:
         "INSTALLERLANGUAGE": det["Language"], "REMOVEAPPDIRECTORY": "true", "REMOVEOTHERDIRECTORY": "true",
     }
     shutil.copytree(tool / "App/installer", src, dirs_exist_ok=True)
-    for f in (tool / "App/default_bits").glob("PortableApps.comInstallerHeader*.bmp"):
-        shutil.copy(f, src)
+    # the app's icon at the top of the pages, as their own tool (MakeHeader.exe, Windows only) puts it there; all else stays theirs
+    shutil.copy(here / "portable/header.bmp", src / "PortableApps.comInstallerHeader.bmp")
+    shutil.copy(here / "portable/header_rtl.bmp", src / "PortableApps.comInstallerHeaderRTL.bmp")
     (src / "PortableApps.comInstallerConfig.nsh").write_text("".join(f'!define {k} "{v}"\n' for k, v in config.items()), encoding="utf-8-sig")
     now = time.localtime()
     (info / "pac_installer_log.ini").write_text(

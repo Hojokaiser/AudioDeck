@@ -88,7 +88,10 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         "--tray" => return Ok(crate::tray::run()),
         "--background" => return Ok(crate::tray::background()),
         "--version" => println!("AudioDeck {}", env!("AUDIODECK_VERSION")),
-        "--scan" => for d in devices(&lib) { println!("{:44} {:34} {}", d.title, d.key, d.profile.map_or("-".into(), |p| p.id.clone())); },
+        "--scan" => { for d in devices(&lib) { println!("{:44} {:34} {}", d.title, d.key, d.profile.map_or("-".into(), |p| p.id.clone())); }
+            // what the driver offers beside volume and mute, to see why something is or isn't in the Mixer
+            for e in system::snapshot().map(|s| s.endpoints).unwrap_or_default() { for c in &e.controls { println!("    {}: {} [{}]{}", e.name, c.name, c.id, c.input.as_ref().map_or(String::new(), |i| format!(" plays {i} through"))); } }
+        },
         "--list" => { let t = pick(&lib, dev.or(names.first().copied()))?; for n in t.defs.keys() { println!("{n:44} {}", t.read(n)?.map_or("-".into(), |v| v.text())); } }
         "--get" | "--set" => {
             let t = pick(&lib, dev)?;
@@ -149,7 +152,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         "--make-index" if rest.len() >= 2 => { let i = packs::make_index(Path::new(rest[0]), Path::new(rest[1]), rest.get(2).map(|s| s.to_string()))?; println!("{} packs written to {}", i.packs.len(), rest[1]); }
         "--make-components" if !rest.is_empty() => for o in crate::components::make_packs(Path::new(rest[0]))? { println!("{:34} {}", o.id, o.version); },
         "--update" => {
-            let v = crate::components::update(&packs::library())?;
+            let v = crate::components::update(&packs::library(), None)?;
             println!("{}", if v.is_empty() { "Everything is up to date".into() } else { v.join("\n") });
             for c in &crate::components::ALL { let (v, new) = c.version(); println!("{:34} {v}{}", c.name, if new { " (updated)" } else { "" }); }
         }

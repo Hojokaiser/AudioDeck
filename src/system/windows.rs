@@ -6,6 +6,7 @@
 use super::*;
 use crate::jacks::Jack;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 use windows::Win32::Devices::FunctionDiscovery::{PKEY_Device_FriendlyName, PKEY_DeviceInterface_FriendlyName};
 use windows::Win32::Foundation::{CloseHandle, PROPERTYKEY};
 use windows::Win32::Media::Audio::Endpoints::*;
@@ -40,7 +41,12 @@ unsafe trait IPolicyConfig: IUnknown {
 const POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 const KSDATAFORMAT_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
 
-pub struct Backend { devices: IMMDeviceEnumerator, formats: HashMap<String, Vec<Choice>>, speakers: HashMap<String, Vec<u32>> }
+pub struct Backend { devices: IMMDeviceEnumerator, formats: HashMap<String, Vec<Choice>>, speakers: HashMap<String, Vec<u32>>, /// What programs are called, by their file.
+    names: std::cell::RefCell<HashMap<String, String>>,
+    /// What each device's driver said last. Asking is slow, so it is asked again only after a while or a change.
+    said: HashMap<String, Said> }
+struct Said { at: Instant, unplugged: bool, jacks: Vec<Jack>, controls: Vec<DriverControl> }
+const KEEP: Duration = Duration::from_secs(5);
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 fn err(e: windows::core::Error) -> String { e.message() }
@@ -135,10 +141,10 @@ fn set_format(endpoint: &str, w: &WAVEFORMATEXTENSIBLE) -> Result<(), String> {
 }
 
 /// The sockets behind an endpoint, as the driver describes them.
-fn jacks(d: &IMMDevice, name: &str, dir: Dir, unplugged: bool) -> Vec<Jack> {
+fn jacks(all: &[PartInfo], name: &str, dir: Dir, unplugged: bool) -> Vec<Jack> {
     unsafe {
         let mut v = vec![];
-        for p in parts(d, dir) {
+        for p in all {
             let Some(k) = activate::<IKsJackDescription>(&p.part) else { continue };
             // without a sensor the driver always claims "connected"
             let senses = activate::<IKsJackDescription2>(&p.part).and_then(|k| k.GetJackDescription2(0).ok()).is_some_and(|x| x.JackCapabilities & 1 != 0);
@@ -162,25 +168,86 @@ fn jacks(d: &IMMDevice, name: &str, dir: Dir, unplugged: bool) -> Vec<Jack> {
 }
 
 // ---- driver controls: walk the parts between the jack and the endpoint
-struct PartInfo { part: IPart, id: u32, name: String }
+struct PartInfo { part: IPart, id: u32, name: String, way: Way, about: String }
+
+/// A number for a part that stays the same and is unique in all of the driver: its own number only is within one half of it.
+unsafe fn part_id(p: &IPart) -> u32 {
+    unsafe {
+        let name = p.GetGlobalId().map(|n| take(n)).unwrap_or_default();
+        if name.is_empty() { return p.GetLocalId().unwrap_or(0); }
+        name.bytes().fold(0x811c9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x01000193))
+    }
+}
+/// What an input is, for drivers that don't name it.
+unsafe fn part_kind(p: &IPart) -> &'static str {
+    let Ok(t) = (unsafe { p.GetSubType() }) else { return "" };
+    match t {
+        KSNODETYPE_MICROPHONE | KSNODETYPE_DESKTOP_MICROPHONE | KSNODETYPE_MICROPHONE_ARRAY | KSNODETYPE_PROCESSING_MICROPHONE_ARRAY => "Microphone",
+        KSNODETYPE_LINE_CONNECTOR => "Line In", KSNODETYPE_SPDIF_INTERFACE => "SPDIF In", KSNODETYPE_DIGITAL_AUDIO_INTERFACE => "Digital in", KSNODETYPE_ANALOG_CONNECTOR => "Analog in", _ => "",
+    }
+}
 
 fn parts(d: &IMMDevice, dir: Dir) -> Vec<PartInfo> {
-    let mut out = vec![];
+    let mut out: Vec<PartInfo> = vec![];
     unsafe {
         let start = || -> windows::core::Result<IPart> { d.Activate::<IDeviceTopology>(CLSCTX_ALL, None)?.GetConnector(0)?.GetConnectedTo()?.cast() };
         let Ok(first) = start() else { return out };
         let (mut todo, mut seen) = (vec![first], HashSet::new());
         while let Some(p) = todo.pop() {
-            let id = p.GetLocalId().unwrap_or(0);
-            if !seen.insert(id) || seen.len() > 64 { continue; }
-            // playback: the signal flows on to the speaker (outgoing); recording: back to the microphone (incoming)
-            let next = if dir == Dir::Out { p.EnumPartsOutgoing() } else { p.EnumPartsIncoming() };
-            if let Ok(list) = next { for i in 0..list.GetCount().unwrap_or(0) { if let Ok(n) = list.GetPart(i) { todo.push(n); } } }
-            let name = p.GetName().map(|n| take(n)).unwrap_or_default();
-            out.push(PartInfo { part: p, id, name });
+            let id = part_id(&p);
+            if !seen.insert(id) || seen.len() > 300 { continue; }
+            // The walk begins at the socket. An output's sound comes from there against the stream (incoming): through the
+            // volumes to the mix, and on to the computer and every input played through. A microphone's sound flows on (outgoing).
+            let list = if dir == Dir::Out { p.EnumPartsIncoming() } else { p.EnumPartsOutgoing() };
+            let mut next = vec![];
+            if let Ok(list) = list { for i in 0..list.GetCount().unwrap_or(0) { if let Ok(n) = list.GetPart(i) { next.push(part_id(&n)); todo.push(n); } } }
+            let mut name = p.GetName().map(|n| take(n)).unwrap_or_default();
+            let link = p.cast::<IConnector>().ok();
+            let kind = link.as_ref().and_then(|c| c.GetType().ok());
+            // Drivers are often made of two halves with a bridge between them: the way goes on behind it. The first part's
+            // other side is the output itself, and a socket's or the computer's is another device in Windows' list.
+            if !out.is_empty() && kind == Some(ConnectorType::Physical_Internal) && next.is_empty() && let Some(n) = link.as_ref().and_then(|c| c.GetConnectedTo().ok()).and_then(|c| c.cast::<IPart>().ok()) {
+                next.push(part_id(&n));
+                todo.push(n);
+            }
+            // An input without a socket of its own, as Bluetooth or a USB host port inside the device, counts as "internal".
+            let end = match kind { None => End::No, Some(t) if t == ConnectorType::Software_IO || t == ConnectorType::Software_Fixed || t == ConnectorType::Network => End::Computer, Some(_) => End::Socket };
+            if name.trim().is_empty() && end == End::Socket { name = part_kind(&p).into(); }
+            let about = format!("{:?} {:?}", kind.map(|k| k.0), p.GetSubType().ok());
+            out.push(PartInfo { part: p, id, name: name.clone(), way: Way { id, name, next, end }, about });
         }
     }
+    // an input also flows on into the outputs that play it through: those parts are the output's, not the recording's
+    if dir == Dir::In {
+        let ways: Vec<Way> = out.iter().map(|p| Way { id: p.way.id, name: String::new(), next: p.way.next.clone(), end: p.way.end }).collect();
+        out.retain(|p| ends(&ways, p.id).iter().any(|e| e.end == End::Computer));
+    }
     out
+}
+
+/// How the drivers describe their parts, as text: shows why something is or isn't in the Mixer.
+pub fn report() -> Result<String, String> {
+    use std::fmt::Write;
+    let mut s = format!("AudioDeck {}\r\n", env!("AUDIODECK_VERSION"));
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(err)?;
+        for (flow, dir) in [(eRender, Dir::Out), (eCapture, Dir::In)] {
+            let list = all.EnumAudioEndpoints(flow, DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0)).map_err(err)?;
+            for i in 0..list.GetCount().unwrap_or(0) {
+                let Ok(d) = list.Item(i) else { continue };
+                let _ = write!(s, "\r\n== {} {}\r\n", if dir == Dir::Out { "Output" } else { "Input" }, property(&d, &PKEY_Device_FriendlyName));
+                let all = parts(&d, dir);
+                for p in &all {
+                    let has = [("volume", activate::<IAudioVolumeLevel>(&p.part).is_some()), ("mute", activate::<IAudioMute>(&p.part).is_some()), ("choice", activate::<IAudioInputSelector>(&p.part).is_some())];
+                    let _ = write!(s, "{:08x} \"{}\" {:?} {} -> {}{}\r\n", p.id, p.name, p.way.end, p.about, p.way.next.iter().map(|n| format!("{n:08x}")).collect::<Vec<_>>().join(" "),
+                        has.iter().filter(|h| h.1).map(|h| format!(" [{}]", h.0)).collect::<String>());
+                }
+                for c in driver_controls(&all, dir) { let _ = write!(s, "   in the Mixer: {} {:?} {:?}\r\n", c.name, c.input, c.kind); }
+            }
+        }
+    }
+    Ok(s)
 }
 
 fn activate<T: Interface>(p: &IPart) -> Option<T> {
@@ -199,12 +266,17 @@ fn level(l: &IPerChannelDbLevel) -> Option<DriverKind> {
     }
 }
 
-fn driver_controls(d: &IMMDevice, dir: Dir) -> Vec<DriverControl> {
+fn driver_controls(all: &[PartInfo], dir: Dir) -> Vec<DriverControl> {
     let mut v = vec![];
-    for p in parts(d, dir) {
-        let mut add = |tag: &str, fallback: &str, kind: Option<DriverKind>| if let Some(kind) = kind {
-            let name = match tag { "volume" | "mute" if !p.name.is_empty() => format!("{} {}", p.name, if tag == "mute" { "mute" } else { "level" }), _ => fallback.to_string() };
-            v.push(DriverControl { id: format!("{}:{tag}", p.id), name, kind });
+    let ways: Vec<Way> = all.iter().map(|p| Way { id: p.way.id, name: p.way.name.clone(), next: p.way.next.clone(), end: p.way.end }).collect();
+    for p in all {
+        let input = if dir == Dir::Out { input_of(&ways, p.id) } else { None };
+        let called = input.as_ref().unwrap_or(&p.name);
+        // the main volume and mute are AudioDeck's own Volume already
+        let main = input.is_none() && (dir == Dir::Out || matches!(p.name.to_lowercase().as_str(), "" | "volume" | "mute" | "master" | "master volume" | "master mute"));
+        let mut add = |tag: &str, fallback: &str, kind: Option<DriverKind>| if let Some(kind) = kind.filter(|_| !(main && matches!(tag, "volume" | "mute"))) {
+            let name = match tag { "volume" | "mute" if !called.is_empty() => format!("{called} {}", if tag == "mute" { "mute" } else { "level" }), _ => fallback.to_string() };
+            v.push(DriverControl { id: format!("{}:{tag}", p.id), name, kind, input: input.clone() });
         };
         unsafe {
             add("bass", "Bass", activate::<IAudioBass>(&p.part).and_then(|x| level(&x)));
@@ -219,19 +291,45 @@ fn driver_controls(d: &IMMDevice, dir: Dir) -> Vec<DriverControl> {
     v
 }
 
-fn process_name(pid: u32) -> String {
+fn process_file(pid: u32) -> String {
     unsafe {
         let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
         let mut buf = [0u16; 1024];
         let mut n = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
         let _ = CloseHandle(h);
-        if !ok { return String::new(); }
-        let path = String::from_utf16_lossy(&buf[..n as usize]);
-        let file = path.rsplit('\\').next().unwrap_or("").to_string();
-        let stem = file.strip_suffix(".exe").unwrap_or(&file);
-        let mut c = stem.chars();
-        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        if ok { String::from_utf16_lossy(&buf[..n as usize]) } else { String::new() }
+    }
+}
+/// "C:\\…\\msedge.exe" → "Msedge"
+fn file_name(path: &str) -> String {
+    let file = path.rsplit('\\').next().unwrap_or("");
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    let mut c = stem.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+/// The description a program carries in its file, as the Task Manager shows it.
+fn described(path: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    unsafe {
+        let file = wide(path);
+        let size = GetFileVersionInfoSizeW(PCWSTR(file.as_ptr()), None);
+        if size == 0 { return None; }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(PCWSTR(file.as_ptr()), None, size, data.as_mut_ptr() as _).ok()?;
+        let ask = |key: &str| {
+            let (key, mut p, mut n) = (wide(key), std::ptr::null_mut(), 0u32);
+            (VerQueryValueW(data.as_ptr() as _, PCWSTR(key.as_ptr()), &mut p, &mut n).as_bool() && !p.is_null() && n > 0).then_some((p as *const u16, n as usize))
+        };
+        // the languages the file has, each as two numbers; then the usual English ones
+        let mut langs = vec![];
+        if let Some((p, n)) = ask("\\VarFileInfo\\Translation") && n >= 4 { langs.push((p.read_unaligned(), p.add(1).read_unaligned())); }
+        langs.extend([(0x409, 0x4b0), (0x409, 0x4e4)]);
+        langs.into_iter().find_map(|(l, c)| {
+            let (p, n) = ask(&format!("\\StringFileInfo\\{l:04x}{c:04x}\\FileDescription"))?;
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n)).trim_end_matches('\0').trim().to_string();
+            (!s.is_empty()).then_some(s)
+        })
     }
 }
 
@@ -239,7 +337,7 @@ impl Backend {
     pub fn new(_changed: impl Fn() + Send + 'static) -> Result<Backend, String> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            Ok(Backend { devices: CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(err)?, formats: HashMap::new(), speakers: HashMap::new() })
+            Ok(Backend { devices: CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(err)?, formats: HashMap::new(), speakers: HashMap::new(), names: Default::default(), said: HashMap::new() })
         }
     }
     fn device(&self, id: &str) -> Result<IMMDevice, String> { let w = wide(id); unsafe { self.devices.GetDevice(PCWSTR(w.as_ptr())).map_err(err) } }
@@ -264,7 +362,11 @@ impl Backend {
                     let unplugged = d.GetState().is_ok_and(|s| s == DEVICE_STATE_UNPLUGGED);
                     // "Headphones (Realtek Audio)" → "Headphones"
                     let short = name.split(" (").next().unwrap_or(&name).to_string();
-                    let sockets = jacks(&d, &short, dir, unplugged);
+                    if self.said.get(&id).is_none_or(|s| s.unplugged != unplugged || s.at.elapsed() > KEEP) {
+                        let all = parts(&d, dir);
+                        self.said.insert(id.clone(), Said { at: Instant::now(), unplugged, jacks: jacks(&all, &short, dir, unplugged), controls: if unplugged { vec![] } else { driver_controls(&all, dir) } });
+                    }
+                    let (sockets, controls) = self.said.get(&id).map(|s| (s.jacks.clone(), s.controls.clone())).unwrap_or_default();
                     if let Some(c) = st.cards.iter_mut().find(|c| c.id == card) { c.jacks.extend(sockets); }
                     if unplugged { continue; }
                     let Ok(vol) = d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else { continue };
@@ -285,12 +387,14 @@ impl Backend {
                     };
                     st.endpoints.push(Endpoint {
                         name, card, dir, channels, muted: vol.GetMute().map(|b| b.as_bool()).unwrap_or(false), default: id == default, ports: vec![], port: String::new(),
-                        formats, format: f.map(|(r, b, ..)| format!("{r}/{b}")).unwrap_or_default(), controls: driver_controls(&d, dir), layout: String::new(), speakers, id: id.clone(),
+                        formats, format: f.map(|(r, b, ..)| format!("{r}/{b}")).unwrap_or_default(), controls, layout: String::new(), speakers, id: id.clone(),
                     });
                     self.sessions(&d, &id, dir, &mut st.apps);
                 }
             }
         }
+        // devices that are gone are forgotten
+        self.said.retain(|_, s| s.at.elapsed() < KEEP * 6);
         Ok(st)
     }
 
@@ -299,20 +403,31 @@ impl Backend {
             if s.GetState().is_ok_and(|x| x == AudioSessionStateExpired) { return; }
             let pid = s.GetProcessId().unwrap_or(0);
             let system = s.IsSystemSoundsSession() == HRESULT(0);
-            let mut name = if system { "System sounds".into() } else { s.GetDisplayName().map(|p| take(p)).unwrap_or_default() };
-            if name.is_empty() || name.starts_with('@') { name = process_name(pid); }
+            // the program's own name for people ("Microsoft Edge"), then what the sound is called, then the file ("Msedge")
+            let said = s.GetDisplayName().map(|p| take(p)).unwrap_or_default();
+            let said = if said.starts_with('@') { String::new() } else { said };
+            let file = if system { String::new() } else { process_file(pid) };
+            let name = if system { "System sounds".to_string() } else { [self.program_name(&file), said.clone(), file_name(&file)].into_iter().find(|n| !n.is_empty()).unwrap_or_default() };
             if name.is_empty() { return; }
-            out.push(App { id, name, dir, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().map(|b| b.as_bool()).unwrap_or(false), endpoint: endpoint.into(), movable: false, node: String::new() });
+            let title = if said.eq_ignore_ascii_case(&name) || system { String::new() } else { said };
+            out.push(App { id, title, program: name.clone(), name, dir, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().map(|b| b.as_bool()).unwrap_or(false), endpoint: endpoint.into(), movable: false, node: String::new(),
+                playing: s.GetState().is_ok_and(|x| x == AudioSessionStateActive) });
         });
     }
 
+    fn program_name(&self, path: &str) -> String {
+        if path.is_empty() { return String::new(); }
+        self.names.borrow_mut().entry(path.into()).or_insert_with(|| described(path).unwrap_or_default()).clone()
+    }
+
+    /// Does something to every sound of an app.
     fn with_session(&self, id: &str, f: impl Fn(&ISimpleAudioVolume) -> windows::core::Result<()>) -> Result<(), String> {
         let (mut found, mut result) = (false, Ok(()));
         for flow in [eRender, eCapture] {
             let Ok(list) = (unsafe { self.devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) }) else { continue };
             for i in 0..unsafe { list.GetCount() }.unwrap_or(0) {
                 let Ok(d) = (unsafe { list.Item(i) }) else { continue };
-                each_session(&d, |sid, _, v| if sid == id { found = true; result = f(v).map_err(err); });
+                each_session(&d, |sid, _, v| if id.lines().any(|x| x == sid) { found = true; result = f(v).map_err(err); });
             }
         }
         if found { result } else { Err("That app has stopped playing".into()) }
@@ -348,6 +463,7 @@ impl Backend {
                     set_format(endpoint, &w)
                 }
                 Action::Driver { endpoint, control, value } => {
+                    self.said.remove(endpoint);
                     let d = self.device(endpoint)?;
                     let flow = d.cast::<IMMEndpoint>().and_then(|e| e.GetDataFlow()).map_err(err)?;
                     let (id, tag) = control.split_once(':').ok_or("Unknown control")?;

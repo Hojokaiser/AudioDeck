@@ -82,6 +82,18 @@ fn ports(card: &Json) -> Vec<crate::jacks::Jack> {
     }).collect()
 }
 
+/// Does it for every sound of an app. One may have ended meanwhile: it only fails when none is left.
+fn every(app: &str, mut f: impl FnMut(&str) -> Result<String, String>) -> Result<String, String> {
+    let mut last = Err("That app has stopped playing".into());
+    for i in app.lines() { let r = f(i); if r.is_ok() || last.is_err() { last = r; } }
+    last
+}
+/// What a sound is called, where that says more than the app's name.
+fn title(media: &str, app: &str) -> String {
+    let m = media.to_lowercase();
+    if m == app.to_lowercase() || ["playback", "record", "audiostream", "audio stream", "audio-src", "input", "output", "stream", "alsa"].iter().any(|x| m.starts_with(x)) { String::new() } else { media.into() }
+}
+
 impl Backend {
     pub fn new(changed: impl Fn() + Send + 'static) -> Result<Backend, String> {
         pactl(&["info"])?;
@@ -186,8 +198,8 @@ impl Backend {
                 // an app on an output with effects plays into them first
                 let on = names.get(&(dir, a[key].as_u64().unwrap_or(u64::MAX))).cloned().unwrap_or_default();
                 let on = st.endpoints.iter().find(|e| e.dir == dir && on.ends_with(&format!(".{}", crate::effects::tag(e)))).map_or(on, |e| e.id.clone());
-                st.apps.push(App { id: a["index"].as_u64().unwrap_or(0).to_string(), name: app, dir, volume: channels(&a).iter().map(|c| c.1).fold(0.0, f32::max), muted: a["mute"].as_bool().unwrap_or(false),
-                    endpoint: on, movable: true, node: prop(&a, "object.id").to_string() });
+                st.apps.push(App { id: a["index"].as_u64().unwrap_or(0).to_string(), name: app.clone(), dir, volume: channels(&a).iter().map(|c| c.1).fold(0.0, f32::max), muted: a["mute"].as_bool().unwrap_or(false),
+                    endpoint: on, movable: true, node: prop(&a, "object.id").to_string(), title: title(prop(&a, "media.name"), &app), program: app, playing: !a["corked"].as_bool().unwrap_or(false) });
             }
         }
         if self.has_clock {
@@ -248,9 +260,9 @@ impl Backend {
                 String::new()
             }
             Action::Port { endpoint, dir, port } => pactl(&[&format!("set-{}-port", noun(dir)), endpoint, port])?,
-            Action::AppVolume { app, dir, volume } => pactl(&[&format!("set-{}-volume", stream(dir)), app, &vol(*volume)])?,
-            Action::AppMute { app, dir, on: b } => pactl(&[&format!("set-{}-mute", stream(dir)), app, on(*b)])?,
-            Action::AppMove { app, dir, endpoint } => pactl(&[&format!("move-{}", stream(dir)), app, &if *dir == Dir::Out { self.through(endpoint) } else { endpoint.clone() }])?,
+            Action::AppVolume { app, dir, volume } => every(app, |i| pactl(&[&format!("set-{}-volume", stream(dir)), i, &vol(*volume)]))?,
+            Action::AppMute { app, dir, on: b } => every(app, |i| pactl(&[&format!("set-{}-mute", stream(dir)), i, on(*b)]))?,
+            Action::AppMove { app, dir, endpoint } => { let to = if *dir == Dir::Out { self.through(endpoint) } else { endpoint.clone() }; every(app, |i| pactl(&[&format!("move-{}", stream(dir)), i, &to]))? }
             Action::Rate(r) => run("pw-metadata", &["-n", "settings", "0", "clock.force-rate", &r.to_string()])?,
             Action::Quantum(q) => run("pw-metadata", &["-n", "settings", "0", "clock.force-quantum", &q.to_string()])?,
             Action::Format { endpoint, format } => {
@@ -272,7 +284,8 @@ impl Drop for Backend { fn drop(&mut self) { if let Some(c) = &mut self.events {
 fn channel_map(layout: &str) -> Option<String> {
     let v: Option<Vec<_>> = layout.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).map(|c| Some(match c {
         "MONO" => "mono", "FL" => "front-left", "FR" => "front-right", "FC" => "front-center", "LFE" => "lfe", "RL" => "rear-left", "RR" => "rear-right",
-        "RC" => "rear-center", "SL" => "side-left", "SR" => "side-right", _ => return None,
+        "RC" => "rear-center", "SL" => "side-left", "SR" => "side-right",
+        "TFL" => "top-front-left", "TFR" => "top-front-right", "TRL" => "top-rear-left", "TRR" => "top-rear-right", _ => return None,
     })).collect();
     v.filter(|v| !v.is_empty()).map(|v| v.join(","))
 }

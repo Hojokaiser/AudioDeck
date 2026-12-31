@@ -3,6 +3,7 @@
 //! Downloads hold settings and pictures only, never programs.
 
 pub mod equalizer;
+pub mod network;
 pub mod noise;
 pub mod profiles;
 mod settings;
@@ -26,10 +27,11 @@ pub struct Component {
     folder: Option<&'static str>,
     check: fn(&str) -> Result<(), String>,
 }
-pub static ALL: [Component; 5] = [
+pub static ALL: [Component; 6] = [
     Component { id: "equalizer", name: "Equalizer", icon: "Equalizer", about: "Presets and the colours of the bands", built_in: include_str!("equalizer/equalizer.json"), folder: None, check: equalizer::check },
     Component { id: "noise", name: "Noise cancellation engine", icon: "AccountVoice", about: "Starting levels, and how quickly the noise gate opens and closes", built_in: include_str!("noise/noise.json"), folder: None, check: noise::check },
     Component { id: "surround", name: "Virtual 7.1", icon: "SurroundSound", about: "Where the speakers stand at first, and how each direction reaches your ears", built_in: include_str!("surround/surround.json"), folder: None, check: surround::check },
+    Component { id: "network", name: "Network speakers", icon: "CastAudio", about: "How far behind each way of sending plays, and the quality of live sound", built_in: include_str!("network/network.json"), folder: None, check: network::check },
     Component { id: "themes", name: "Theme engine", icon: "PaletteOutline", about: "Themes, their pictures and the ready colours", built_in: include_str!("themes/themes.json"), folder: Some("skins"), check: themes::check },
     Component { id: "profiles", name: "Device profile engine", icon: "ExpansionCard", about: "The device profiles that come with AudioDeck. The ones you download have their own versions, under My devices.", built_in: include_str!("profiles/profiles.json"), folder: Some("devices"), check: |_| Ok(()) },
 ];
@@ -91,11 +93,11 @@ impl Component {
 /// Folders with downloaded themes and profiles; they go over the bundled ones, and the user's own go over them.
 pub fn roots() -> Vec<(String, PathBuf)> { ALL.iter().filter(|c| c.folder.is_some() && c.updated().is_some()).map(|c| ("updated".into(), c.home())).collect() }
 
-/// Gets everything newer than what is in use. Goes online only when asked to. Returns the names and versions of what it installed.
-pub fn update(index_url: &str) -> Result<Vec<String>, String> {
+/// Gets everything newer than what is in use, or only one component. Goes online only when asked to. Returns the names and versions of what it installed.
+pub fn update(index_url: &str, only: Option<&str>) -> Result<Vec<String>, String> {
     let index = packs::fetch_index(index_url)?;
     let (mut done, mut bad) = (vec![], vec![]);
-    for (c, o) in ALL.iter().filter_map(|c| Some((c, index.components.iter().find(|o| o.id == c.id)?))) {
+    for (c, o) in ALL.iter().filter(|c| only.is_none_or(|o| o == c.id)).filter_map(|c| Some((c, index.components.iter().find(|o| o.id == c.id)?))) {
         if !is_version(&o.version) || o.version <= c.version().0 { continue; }
         if o.needs.as_str() > env!("AUDIODECK_VERSION") { bad.push(format!("{} needs a newer AudioDeck", c.name)); continue; }
         match packs::download(&o.url, &o.sha256, index_url, c.name).and_then(|b| c.install(&b, &c.home())) { Ok(v) => done.push(format!("{} {v}", c.name)), Err(e) => bad.push(format!("{}: {e}", c.name)) }
@@ -103,6 +105,12 @@ pub fn update(index_url: &str) -> Result<Vec<String>, String> {
     if done.is_empty() && !bad.is_empty() { return Err(bad.join(". ")); }
     Ok(done)
 }
+
+/// What the library has a newer version of that works with this AudioDeck: the component and that version.
+pub fn newer(index: &packs::PackIndex) -> Vec<(&'static str, String)> {
+    ALL.iter().filter_map(|c| { let o = index.components.iter().find(|o| o.id == c.id)?; offers(o, &c.version().0, env!("AUDIODECK_VERSION")).then(|| (c.id, o.version.clone())) }).collect()
+}
+fn offers(o: &Offer, now: &str, app: &str) -> bool { is_version(&o.version) && o.version.as_str() > now && o.needs.as_str() <= app }
 
 /// Adds the downloads of all components to a library made by `packs::make_index`.
 pub fn make_packs(out: &Path) -> Result<Vec<Offer>, String> {
@@ -131,12 +139,19 @@ impl<T: DeserializeOwned> Data<T> {
     }
     pub fn forget(&self) { *self.kept.write().unwrap() = None; }
 }
-pub fn forget() { equalizer::forget(); noise::forget(); surround::forget(); themes::forget(); }
+pub fn forget() { equalizer::forget(); network::forget(); noise::forget(); surround::forget(); themes::forget(); }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn newer(c: &Component) -> String { c.built_in.replacen(&c.head().version, "2099.01.01.00.00", 1) }
+    #[test]
+    fn an_update_is_noticed() {
+        let o = |v: &str, needs: &str| Offer { id: "network".into(), version: v.into(), needs: needs.into(), ..Default::default() };
+        let (now, app) = ("2026.12.30.10.00", "2026.12.30.12.00");
+        assert!(offers(&o("2026.12.31.10.00", now), now, app));
+        assert!(!offers(&o(now, now), now, app) && !offers(&o("2026.12.31.10.00", "2027.01.01.00.00"), now, app) && !offers(&o("newest", now), now, app));
+    }
     fn folder(name: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("audiodeck-{}-{name}", std::process::id())); let _ = std::fs::remove_dir_all(&d); d }
 
     #[test]

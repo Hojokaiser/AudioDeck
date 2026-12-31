@@ -1,0 +1,47 @@
+AUDIODECK
+Copyright 2026 Hojokaiser
+
+AudioDeck is free and open source software. There is no paid version.
+You may use it for anything, also for paid work. You may copy it, change it,
+compile it and pass it on under the GNU General Public License, version 3, as
+published by the Free Software Foundation. The full text is in the file LICENSE.
+Whoever passes the app on, changed or not, for money or not, must give the
+source code too, under the same licence, and must keep the credit described
+below. If you paid someone for this app, you still have all these rights.
+
+This program comes without any warranty. See the GNU General Public License.
+
+ADDITIONAL TERMS UNDER SECTION 7 OF THE GNU GENERAL PUBLIC LICENSE, VERSION 3
+
+a) Credit stays (section 7b). The app credits its author with these words and
+   a link to the app's page, under Settings > About:
+
+       Made with free open source app:
+       AudioDeck by Hojokaiser
+       https://hojokaiser.github.io/AudioDeck/
+
+   This credit must be preserved, readable and not hidden or covered, in the
+   app and in every changed version of it.
+
+b) Changed versions say so (section 7c). A changed version must be clearly
+   marked as changed, and must not be presented as the original.
+
+c) Names (section 7e). This licence gives no right to use the name Hojokaiser,
+   or the name or icon of AudioDeck, for another product. Showing the credit
+   described in a) is always allowed.
+
+What you make with the app is yours: your settings, device profiles, pictures
+and recordings do not have to be shared with anyone.
+
+Versions up to 2026.12.26.22.42 were published under the MIT licence, and those
+copies stay under it.
+
+WORK OF OTHERS, UNDER ITS OWN LICENCE
+
+- Inter typeface: SIL Open Font License, assets/fonts/Inter-LICENSE.txt
+- Material Design Icons: Apache License 2.0, assets/fonts/MDI-LICENSE.txt
+- RNNoise, noise cancellation on Linux: BSD, https://github.com/xiph/rnnoise
+- KEMAR measurements, for Virtual 7.1: Bill Gardner and Keith Martin, MIT Media
+  Lab, free to use when they are named
+- The Rust libraries listed in Cargo.toml and Cargo.lock: MIT, Apache 2.0, BSD
+  and similar licences

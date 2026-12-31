@@ -1,0 +1,10 @@
+// What sending to network speakers can change without a new AudioDeck. Raise "version" (the time of the change) with every edit.
+{
+  "version": "2026.12.30.16.57",
+  "needs": "2026.12.30.16.57",
+  // how far behind the computer each way of sending plays, in milliseconds
+  "delay": { "live": 150, "liveToGroup": 400, "ownGroup": 200, "airplay": 1500, "buffered": 10000, "receive": 60 },
+  // bits a second for live sound: Opus on Linux, AAC from Windows' own encoder on Windows (96000, 128000, 160000 or 192000)
+  "opus": 160000,
+  "aac": 192000
+}

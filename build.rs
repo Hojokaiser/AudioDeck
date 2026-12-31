@@ -7,8 +7,11 @@ fn main() {
     // year.month.day.hour.minute of the build, written by package.sh
     let v = fs::read_to_string("VERSION").expect("VERSION").trim().to_string();
     println!("cargo:rustc-env=AUDIODECK_VERSION={v}");
-    // the fonts take half the space packed
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    // who made it, sealed; without the file the program says that it was changed, see src/credit.rs
+    println!("cargo:rerun-if-changed=credit");
+    for n in ["credit.txt", "credit.key"] { fs::write(out.join(n), fs::read(format!("credit/{n}")).unwrap_or_default()).unwrap(); }
+    // the fonts take half the space packed
     for n in ["Inter-Regular.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf", "mdi.ttf", "mdi.txt"] {
         let from = format!("assets/fonts/{n}");
         println!("cargo:rerun-if-changed={from}");

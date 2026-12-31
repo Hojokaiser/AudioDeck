@@ -72,6 +72,7 @@ impl HidLink {
     pub fn write(&self, v: &ValueDef, value: &Val) -> Result<(), String> {
         let cmd = v.set.as_ref().and_then(|c| self.commands.get(c)).ok_or("This setting can't be changed")?;
         let a = args(v, Some(to_raw(v, value)?));
+        let _turn = self.hid.turn();
         for t in &cmd.send {
             self.hid.send(&self.report(&template::encode(t, &a)?)?)?;
             std::thread::sleep(Duration::from_millis(self.def.settle_ms));
@@ -86,6 +87,7 @@ impl HidLink {
         let Some(reply) = &cmd.reply else { return Ok(None) };
         let a = args(v, None);
         for wait in [1, 4] {
+            let _turn = self.hid.turn();
             self.hid.drain();
             for t in &cmd.send { self.hid.send(&self.report(&template::encode(t, &a)?)?)?; }
             let end = Instant::now() + Duration::from_millis(self.def.timeout_ms * wait);

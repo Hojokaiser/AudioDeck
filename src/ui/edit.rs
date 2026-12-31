@@ -347,6 +347,10 @@ impl App {
         job.wrap = text::TextWrapping::truncate_at_width(r.right() - x - 43.0 - if list.is_some() { 58.0 } else { 4.0 });
         let g = ui.painter().layout_job(job);
         ui.painter().galley(pos2(x + 43.0, r.center().y - g.size().y / 2.0), g, p.text);
+        if id == "@settings" && !self.pages.updates.is_empty() {
+            ui.painter().circle_filled(pos2(r.right() - 14.0, r.center().y), 4.0, p.a);
+            b.clone().on_hover_text("An update for a component is available");
+        }
         if b.clicked() { self.page = id.into(); }
         let Some(list) = list else { b.on_hover_cursor(CursorIcon::PointingHand); return };
         self.spot(list, id, r, false);

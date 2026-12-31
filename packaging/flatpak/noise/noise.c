@@ -73,7 +73,7 @@ static void run(void *h, unsigned long count) {
 static const int kinds[PORTS] = { OUTPUT | AUDIO, INPUT | AUDIO, INPUT | CONTROL, OUTPUT | CONTROL };
 static const char *const names[PORTS] = { "Out", "In", "Strength", "latency" };
 static const Range ranges[PORTS] = { {0, 0, 0}, {0, 0, 0}, { 1 | 2 | 0x240, 0, 1 }, {0, 0, 0} };  /* bounded, usually 1 */
-static const Descriptor noise = { 0, "noise", 0, "Noise cancellation", "AudioDeck, with RNNoise", "MIT, BSD", PORTS, kinds, names, ranges, NULL,
+static const Descriptor noise = { 0, "noise", 0, "Noise cancellation", "AudioDeck, with RNNoise", "GPL-3.0, BSD", PORTS, kinds, names, ranges, NULL,
   instantiate, connect_port, NULL, run, NULL, NULL, NULL, cleanup };
 
 __attribute__((visibility("default"))) const Descriptor *ladspa_descriptor(unsigned long i) { return i ? NULL : &noise; }

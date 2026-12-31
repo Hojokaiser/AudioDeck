@@ -76,7 +76,12 @@ impl Meter {
 const IDLE: Duration = Duration::from_secs(3);
 
 /// Bars move on their own only while there is something to show. Otherwise a slow heartbeat keeps the streams open.
-pub fn redraw_after(moving: bool) -> Duration { if moving { Duration::from_millis(66) } else { Duration::from_millis(1500) } }
+/// `cost`: how long the last frame took, in seconds. A slow computer gets fewer frames, so drawing never takes more than about a tenth of it.
+pub fn redraw_after(moving: bool, cost: Option<f32>) -> Duration {
+    if !moving { return Duration::from_millis(1500); }
+    let least = if std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some() { 0.125 } else { 0.066 };
+    Duration::from_secs_f32((cost.unwrap_or(0.0) * 10.0).clamp(least, 0.25))
+}
 
 fn listen(rx: Receiver<Wanted>, heard: Arc<Heard>, seen: Arc<AtomicU64>, born: Instant) {
     let mut ears: Option<backend::Ears> = None;

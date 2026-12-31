@@ -6,6 +6,7 @@ pub mod phones;
 pub mod setup;
 pub mod teach;
 pub mod widgets;
+pub mod groups;
 pub mod wifi;
 pub mod room;
 pub use crate::components::themes as theme;

@@ -21,6 +21,8 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct PageState {
     fx: HashMap<String, String>,
+    /// When each app last played.
+    heard: HashMap<(Dir, String), std::time::Instant>,
     /// Per device and direction: the app whose own equalizer is shown, instead of the one for all sound.
     fx_app: HashMap<String, String>,
     /// The Mixer shows Recording, not Playback.
@@ -34,6 +36,8 @@ pub struct PageState {
     search: String,
     pub packs: Option<Result<PackIndex, String>>,
     pub asked: bool,
+    /// Components with a newer version in the library.
+    pub updates: Vec<(&'static str, String)>,
     pub busy: bool,
     access_error: Option<String>,
     remove: Option<String>,
@@ -51,19 +55,16 @@ pub fn title(ui: &mut Ui, p: &Palette, t: &str, sub: &str) {
 }
 fn open_path(path: &str) {
     let (cmd, args): (&str, Vec<&str>) = if cfg!(windows) { ("explorer", vec![path]) } else { ("xdg-open", vec![path]) };
-    let _ = std::process::Command::new(cmd).args(args).spawn();
+    let mut c = std::process::Command::new(cmd);
+    c.args(args).env_remove("PULSE_PROP");
+    let _ = crate::apart(c);
 }
 pub fn volume_icon(v: f32, muted: bool) -> &'static str { if muted || v < 0.005 { "VolumeOff" } else if v < 0.35 { "VolumeLow" } else if v < 0.7 { "VolumeMedium" } else { "VolumeHigh" } }
 
-/// A small round button with an icon; `on` fills it (muted, for example).
-fn icon_button(ui: &mut Ui, p: &Palette, icon: &str, on: bool, name: &str) -> bool {
-    let (r, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
-    ui.painter().rect(r, p.radius * 0.66, if resp.hovered() { p.control_hover } else { p.control }, Stroke::new(if resp.has_focus() { 2.0 } else { 1.0 }, if resp.has_focus() { p.a } else { p.stroke }), StrokeKind::Inside);
-    w::icon_at(ui.painter(), r.center(), icon, 18.0, if on { p.bad } else { p.a });
-    resp.on_hover_text(name).on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-fn percent(ui: &mut Ui, p: &Palette, v: f64) { super::panels::value_text(ui, p, &format!("{v:.0}%")); }
+/// An app that pauses shows that, whatever its volume.
+fn app_icon(a: &system::App) -> &'static str { if a.playing { volume_icon(a.volume, a.muted) } else { "Pause" } }
+/// What it plays, or that it is paused.
+fn plays(a: &system::App) -> &str { if a.title.is_empty() && !a.playing { "Paused" } else { &a.title } }
 
 impl App {
     fn top(&self) -> f64 { if self.set.loud && cfg!(target_os = "linux") { 150.0 } else { 100.0 } }
@@ -126,7 +127,7 @@ impl App {
             self.head(ui, "@sound/windows", "Windows", None);
             w::card(ui, &p, |ui| {
                 let hit = w::row(ui, &p, Some("SurroundSound"), "More Windows options", Some("Spatial sound, enhancements and everything else Windows has for this device"), 190.0, |ui| w::button(ui, &p, "Open Windows sound", Some("OpenInNew"), false).clicked());
-                if hit { let _ = std::process::Command::new("control").arg("mmsys.cpl").spawn(); }
+                if hit { let mut c = std::process::Command::new("control"); c.arg("mmsys.cpl"); let _ = crate::apart(c); }
             });
     }
     pub fn clock(&mut self, ui: &mut Ui) {
@@ -486,10 +487,29 @@ impl App {
         self.moving |= now > 0.0;
         Some(now)
     }
+    /// Each app once, playing or paused. Windows can't tell a paused sound from one that ended long ago, so there an app
+    /// comes in when it plays, and then stays until it is closed.
+    fn playing_apps(&mut self) -> Vec<system::App> {
+        const STAY: std::time::Duration = std::time::Duration::from_secs(10);
+        let heard = &mut self.pages.heard;
+        let all = system::one_each(&self.st.apps);
+        heard.retain(|k, _| all.iter().any(|a| a.dir == k.0 && a.program == k.1));
+        let mut leaving = false;
+        let v = all.into_iter().filter(|a| {
+            let k = (a.dir, a.program.clone());
+            if a.playing { heard.insert(k, std::time::Instant::now()); return true; }
+            // a chime isn't paused, it is over
+            if a.program == "System sounds" { let stays = heard.get(&k).is_some_and(|t| t.elapsed() < STAY); leaving |= stays; return stays; }
+            cfg!(target_os = "linux") || heard.contains_key(&k)
+        }).collect();
+        if leaving { self.ctx.request_repaint_after(std::time::Duration::from_secs(1)); }
+        v
+    }
     fn app_loudness(&mut self, a: &system::App) -> Option<f32> {
         if a.dir == Dir::In { let e = self.st.endpoints.iter().find(|e| e.id == a.endpoint)?.clone(); return self.loudness(&e, None); }
         if !self.set.meters || a.endpoint.is_empty() { return None; }
-        let now = self.meter.level(&format!("app {}", a.id), || Source::App { id: a.id.clone(), endpoint: a.endpoint.clone() }).into_iter().fold(0.0, f32::max);
+        let all: Vec<(String, String)> = self.st.apps.iter().filter(|x| x.dir == a.dir && a.id.lines().any(|i| i == x.id)).map(|x| (x.id.clone(), x.endpoint.clone())).collect();
+        let now = all.into_iter().flat_map(|(id, endpoint)| self.meter.level(&format!("app {id}"), || Source::App { id, endpoint })).fold(0.0, f32::max);
         self.moving |= now > 0.0;
         Some(if a.muted { 0.0 } else { now })
     }
@@ -554,8 +574,8 @@ impl App {
             let cur = e.formats.iter().find(|x| x.id == e.format).map_or(e.format.clone(), |x| x.name.clone());
             if let Some(i) = w::row(ui, &p, Some("Waveform"), "Quality", Some("Bit depth and sample rate of this device. Higher isn't always better: Automatic suits almost everyone."), 290.0, |ui| w::dropdown(ui, ("format", &e.id), 290.0, &cur, &names)) { self.system.run(Action::Format { endpoint: id.clone(), format: e.formats[i].id.clone() }); }
         }
-        // the microphone in the headphones has its own block, "Hear yourself"
-        let controls: Vec<_> = e.controls.iter().filter(|c| !(dir == Dir::Out && is_mic(&c.name))).collect();
+        // inputs played through are in the Mixer; the microphone in the headphones has its own block, "Hear yourself"
+        let controls: Vec<_> = e.controls.iter().filter(|c| c.input.is_none() && !(dir == Dir::Out && is_mic(&c.name))).collect();
         for c in &controls {
             let DriverKind::Switch(on) = &c.kind else { continue };
             line(ui);
@@ -738,16 +758,18 @@ impl App {
         let play = id == "@mixer/heard";
         let title = if play { crate::mixer::HEARD } else { crate::mixer::RECORDED };
         self.head(ui, id, title, None);
-        enum It { Master(Endpoint), Listen(Endpoint), App(system::App), Recorder(system::App) }
+        enum It { Master(Endpoint), Input(Through), Listen(Endpoint), App(system::App), Recorder(system::App) }
         let linux = cfg!(target_os = "linux");
         let ends = self.endpoints_of(&d);
         let ins: Vec<Endpoint> = ends.iter().filter(|e| e.dir == Dir::In).cloned().collect();
-        let apps = self.st.apps.clone();
+        let apps = self.playing_apps();
         let named: Vec<String> = self.catalog.blocks.iter().filter(|(k, b)| k.starts_with("@mixer/") && k.as_str() != id && b.name == title).map(|x| x.0.clone()).collect();
         let named: Vec<String> = named.into_iter().filter(|k| self.block_shows(k)).collect();
         let mut items: Vec<It> = vec![];
         if play {
             items.extend(ends.iter().filter(|e| e.dir == Dir::Out).cloned().map(It::Master));
+            // the device's own inputs, each played straight through (Windows; on Linux they come with the hardware mixer)
+            items.extend(through(&ends).into_iter().map(It::Input));
             // a device without its own mixer: the computer plays its input through
             if linux && named.is_empty() { items.extend(ins.iter().cloned().map(It::Listen)); }
             // the device's own inputs that Linux's driver doesn't offer yet: there, greyed out, until an update brings them
@@ -759,7 +781,7 @@ impl App {
         }
         // each strip has a name that lasts, for the user's order and the ones they took off
         let sid = |it: &It| match it {
-            It::Master(e) => format!("strip:level:{}", e.id), It::Listen(e) => format!("strip:listen:{}", e.id),
+            It::Master(e) => format!("strip:level:{}", e.id), It::Input(t) => format!("strip:input:{}:{}", t.end, t.name), It::Listen(e) => format!("strip:listen:{}", e.id),
             It::App(a) if play => format!("strip:app:{}", a.name), It::App(a) => format!("strip:rec:{}", a.name), It::Recorder(a) => format!("strip:recorder:{}", a.name),
         };
         let key = format!("block/{id}");
@@ -777,28 +799,34 @@ impl App {
                     let out = e.dir == Dir::Out;
                     let label = match (out, ends.iter().filter(|x| x.dir == e.dir).count() > 1) { (_, true) => e.name.clone(), (true, _) => if worn { "Headphones".into() } else { "Speakers".into() }, (false, _) => "Recording level".into() };
                     let choice = (!out && e.ports.len() > 1).then(|| (e.ports.iter().find(|x| x.id == e.port).map_or(String::new(), |x| x.name.clone()), e.ports.iter().map(|x| (x.name.clone(), x.available)).collect()));
-                    w::Extra { id: e.id.clone(), icon: if out { volume_icon(e.volume(), e.muted) } else if e.muted { "MicrophoneOff" } else { "Microphone" }, label, hint: None, on: !e.muted, enabled: true,
+                    w::Extra { id: e.id.clone(), icon: if out { volume_icon(e.volume(), e.muted) } else if e.muted { "MicrophoneOff" } else { "Microphone" }, label, plays: None, hint: None, on: !e.muted, enabled: true,
                         max: if v > 100.5 { 150.0 } else { self.top() }, value: v, level: self.loudness(e, None), decibels: linux, button: (if e.muted { "Muted" } else { "On" }.into(), !e.muted), choice, first: true, group: HARDWARE }
+                }
+                It::Input(t) => {
+                    let on = !t.mute.as_ref().is_some_and(|m| m.1);
+                    let b = t.name.to_lowercase();
+                    w::Extra { id: t.name.clone(), icon: crate::mixer::input_icon(&b), label: crate::mixer::input_name(&t.name), plays: None, hint: Some("Played straight through the outputs".into()), on, enabled: t.level.is_some(),
+                        max: 100.0, value: t.level.as_ref().map_or(100.0, |l| ((l.1 - l.2) / (l.3 - l.2) * 100.0) as f64), level: None, decibels: false, button: (if on { "On" } else { "Off" }.into(), on), choice: None, first: false, group: HARDWARE }
                 }
                 It::Listen(e) => {
                     let (on, level) = self.set.listen.get(&e.id).copied().unwrap_or((false, 1.0));
-                    w::Extra { id: format!("listen {}", e.id), icon: "Microphone", label: if ins.len() > 1 { e.name.clone() } else { "Microphone".into() }, hint: Some("Played through the speakers".into()), on, enabled: true,
+                    w::Extra { id: format!("listen {}", e.id), icon: "Microphone", label: if ins.len() > 1 { e.name.clone() } else { "Microphone".into() }, plays: None, hint: Some("Played through the speakers".into()), on, enabled: true,
                         max: 150.0, value: level as f64 * 100.0, level: self.loudness(e, None), decibels: false, button: (if on { "On" } else { "Off" }.into(), on), choice: None, first: false, group: HARDWARE }
                 }
                 It::App(a) if play => {
                     let v = a.volume as f64 * 100.0;
                     let choice = (a.movable && to.len() > 1).then(|| (to.iter().find(|e| e.id == a.endpoint).map_or("Default device".to_string(), |e| e.name.clone()), to.iter().map(|e| (e.name.clone(), true)).collect()));
-                    w::Extra { id: format!("app {}", a.id), icon: volume_icon(a.volume, a.muted), label: a.name.clone(), hint: None, on: !a.muted, enabled: true, max: if v > 100.5 { 150.0 } else { 100.0 }, value: v,
+                    w::Extra { id: format!("app {}", a.id), icon: app_icon(a), label: a.name.clone(), plays: Some(plays(a)).filter(|t| !t.is_empty()).map(String::from), hint: Some(plays(a)).filter(|t| !t.is_empty()).map(String::from), on: !a.muted, enabled: true, max: if v > 100.5 { 150.0 } else { 100.0 }, value: v,
                         level: self.app_loudness(a), decibels: linux, button: (if a.muted { "Muted" } else { "On" }.into(), !a.muted), choice, first: false, group: APPS }
                 }
                 It::App(a) => {
                     let on = self.set.rec_apps.contains(&a.name);
-                    w::Extra { id: format!("rec {}", a.id), icon: "Apps", label: a.name.clone(), hint: Some("Recorded into the AudioDeck mix input, at the app's own volume".into()), on, enabled: false, max: 150.0f64.max(a.volume as f64 * 100.0), value: a.volume as f64 * 100.0,
+                    w::Extra { id: format!("rec {}", a.id), icon: "Apps", label: a.name.clone(), plays: None, hint: Some("Recorded into the AudioDeck mix input, at the app's own volume".into()), on, enabled: false, max: 150.0f64.max(a.volume as f64 * 100.0), value: a.volume as f64 * 100.0,
                         level: self.app_loudness(a), decibels: linux, button: (if on { "On" } else { "Off" }.into(), on), choice: None, first: false, group: APPS }
                 }
                 It::Recorder(a) => {
                     let v = a.volume as f64 * 100.0;
-                    w::Extra { id: format!("recorder {}", a.id), icon: if a.muted { "MicrophoneOff" } else { "Microphone" }, label: format!("{} records", a.name), hint: Some("How loud this app hears its microphone".into()), on: !a.muted, enabled: true,
+                    w::Extra { id: format!("recorder {}", a.id), icon: if a.muted { "MicrophoneOff" } else { "Microphone" }, label: format!("{} records", a.name), plays: None, hint: Some("How loud this app hears its microphone".into()), on: !a.muted, enabled: true,
                         max: if v > 100.5 { 150.0 } else { 100.0 }, value: v, level: self.app_loudness(a), decibels: linux, button: (if a.muted { "Muted" } else { "On" }.into(), !a.muted), choice: None, first: false, group: APPS }
                 }
             };
@@ -873,6 +901,10 @@ impl App {
                     if h.clicked { self.system.run(Action::Mute { endpoint: e.id.clone(), dir: e.dir, on: !e.muted }); }
                     if let Some(n) = h.pick { self.system.run(Action::Port { endpoint: e.id.clone(), dir: e.dir, port: e.ports[n].id.clone() }); }
                 }
+                It::Input(t) => {
+                    if let (Some(v), Some((id, _, min, max))) = (h.value, &t.level) { self.system.run(Action::Driver { endpoint: t.end.clone(), control: id.clone(), value: min + (max - min) * v as f32 / 100.0 }); }
+                    if h.clicked && let Some((id, muted)) = &t.mute { self.system.run(Action::Driver { endpoint: t.end.clone(), control: id.clone(), value: !muted as u8 as f32 }); }
+                }
                 It::Listen(e) => if h.value.is_some() || h.clicked {
                     let (on, level) = self.set.listen.get(&e.id).copied().unwrap_or((false, 1.0));
                     self.set.listen.insert(e.id.clone(), (on != h.clicked, h.value.map_or(level, |v| v as f32 / 100.0)));
@@ -903,7 +935,7 @@ impl App {
         let p = self.pal.clone();
         if let Some(e) = self.st.error.clone() { ui.add_space(12.0); w::card(ui, &p, |ui| w::label(ui, &e, body(13.0), p.bad)); return; }
         let ends = self.st.endpoints.clone();
-        let apps = self.st.apps.clone();
+        let apps = self.playing_apps();
         for (dir, t, none) in [(Dir::Out, "What you hear", "No app is playing sound right now. Start some music or a video and it appears here."), (Dir::In, "What you record", "No app is recording right now.")] {
             let list: Vec<_> = apps.iter().filter(|a| a.dir == dir).collect();
             if titled { w::section(ui, &p, t, None); } else { if dir == Dir::In { ui.add_space(12.0); } w::caption(ui, &p, t); ui.add_space(4.0); }
@@ -914,7 +946,7 @@ impl App {
             w::card(ui, &p, |ui| w::strips(ui, &p, list.len(), |ui, i| {
                 let a = list[i];
                 let mut v = a.volume as f64 * 100.0;
-                let s = w::Strip { icon: volume_icon(a.volume, a.muted), label: &a.name, hint: None, on: !a.muted, enabled: true, range: Range { min: 0.0, max: if v > 100.5 { 150.0 } else { 100.0 }, step: 1.0 }, unit: "%", note: None, level: self.app_loudness(a), decibels: cfg!(target_os = "linux"), shine: false, button: Some((if a.muted { "Muted" } else { "On" }, !a.muted, true)) };
+                let s = w::Strip { icon: app_icon(a), label: &a.name, hint: Some(plays(a)).filter(|t| !t.is_empty()), on: !a.muted, enabled: true, range: Range { min: 0.0, max: if v > 100.5 { 150.0 } else { 100.0 }, step: 1.0 }, unit: "%", note: None, level: self.app_loudness(a), decibels: cfg!(target_os = "linux"), shine: false, button: Some((if a.muted { "Muted" } else { "On" }, !a.muted, true)) };
                 ui.vertical(|ui| {
                     let (changed, clicked) = w::strip(ui, &p, &s, &mut v);
                     if changed { self.system.run(Action::AppVolume { app: a.id.clone(), dir, volume: v as f32 / 100.0 }); }
@@ -935,14 +967,6 @@ impl App {
                 });
             }));
         }
-    }
-    fn linked_head(&self, ui: &mut Ui, icon: &str, name: &str) {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-        w::icon_at(ui.painter(), pos2(r.left() + 11.0, r.center().y), icon, 20.0, self.pal.a);
-        let mut job = text::LayoutJob::simple_singleline(name.into(), semi(15.0), self.pal.text);
-        job.wrap = text::TextWrapping::truncate_at_width(r.width() - 30.0);
-        let g = ui.painter().layout_job(job);
-        ui.painter().galley(pos2(r.left() + 30.0, r.center().y - g.size().y / 2.0), g, self.pal.text);
     }
 
     // ================================================================ My devices
@@ -1157,10 +1181,19 @@ impl App {
         w::section(ui, &p, "More", None);
         w::card(ui, &p, |ui| {
             let mut tray = crate::tray::on();
-            if w::row(ui, &p, Some("Tray"), "Show in the system tray", Some(if crate::profile::portable_dir().is_some() { "Stays as a tray icon when you close the window. Click the icon to open AudioDeck. The portable app doesn't start with the computer." } else { "Starts with your computer as a tray icon, without opening the window. Click the icon to open AudioDeck." }), 50.0, |ui| w::switch(ui, &p, &mut tray, "Show in the system tray")).changed() { crate::tray::set(tray); }
+            if w::row(ui, &p, Some("Tray"), "Show in the system tray", Some(if crate::profile::portable_dir().is_some() { "Stays as a tray icon when you close the window. Click the icon to open AudioDeck, right-click to quit. The portable app doesn't start with the computer." } else { "Starts with your computer as a tray icon, without opening the window. Click the icon to open AudioDeck; its menu can also quit it." }), 50.0, |ui| w::switch(ui, &p, &mut tray, "Show in the system tray")).changed() { crate::tray::set(tray); }
             w::separator(ui, &p);
-            w::row(ui, &p, Some("Download"), "Look for device profiles", Some("Gets the list of shared profiles from GitHub when AudioDeck starts. Nothing about your computer is sent."), 50.0, |ui| w::switch(ui, &p, &mut self.set.check_community, "Look for device profiles"));
+            w::row(ui, &p, Some("Download"), "Look for profiles and updates", Some("Gets the list of shared profiles and newer components from GitHub when AudioDeck starts, and tells you. It installs nothing by itself. Nothing about your computer is sent."), 50.0, |ui| w::switch(ui, &p, &mut self.set.check_community, "Look for profiles and updates"));
             w::separator(ui, &p);
+            #[cfg(windows)]
+            {
+                let about = "Saves how your sound drivers describe themselves as a text file in Downloads. It helps when something is missing in the Mixer. It has the names of your sound devices, nothing else about you.";
+                if w::row(ui, &p, Some("TextBoxOutline"), "Sound report", Some(about), 110.0, |ui| w::button(ui, &p, "Save", Some("Download"), false).clicked()) {
+                    let to = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Downloads").join("AudioDeck sound report.txt");
+                    match system::report().and_then(|t| std::fs::write(&to, t).map_err(|e| e.to_string())) { Ok(()) => { open_path(&to.to_string_lossy()); self.toast("Saved in Downloads", false); } Err(e) => self.toast(e, true) }
+                }
+                w::separator(ui, &p);
+            }
             w::row(ui, &p, Some("Radar"), "Show technical details", Some("Device ids, and developer tools for writing profiles"), 50.0, |ui| w::switch(ui, &p, &mut self.set.advanced, "Show technical details"));
         });
         if serde_json::to_string(&self.set).unwrap_or_default() != old { self.save(); }
@@ -1168,8 +1201,11 @@ impl App {
         w::section(ui, &p, "About", None);
         w::card(ui, &p, |ui| {
             w::label(ui, &format!("AudioDeck {}", env!("AUDIODECK_VERSION")), semi(14.0), p.text);
-            w::caption(ui, &p, "One control panel for every sound card, on Linux and Windows. Free software (MIT).");
-            w::caption(ui, &p, "Made with egui (MIT), the Inter typeface (OFL) and Material Design Icons (Apache 2.0).");
+            let made = crate::credit::credit();
+            w::caption(ui, &p, "One control panel for every sound card, on Linux and Windows. Free software (GPL-3).");
+            w::caption(ui, &p, &format!("{} {} by {}", made.words[0], made.words[1], made.maker));
+            ui.hyperlink_to(RichText::new(made.page.trim_start_matches("https://")).font(body(12.0)).color(p.text2), &made.page);
+            w::caption(ui, &p, "It uses egui (MIT), the Inter typeface (OFL) and Material Design Icons (Apache 2.0).");
         });
     }
 
@@ -1249,4 +1285,40 @@ impl App {
 }
 
 /// A driver control for the microphone, as Windows names the parts: "Microphone level", "Mic mute"…
+/// An input that an output plays straight through: its fader (id, now, least, most, in dB) and its mute.
+#[derive(Clone, Debug, PartialEq)]
+struct Through { end: String, name: String, level: Option<(String, f32, f32, f32)>, mute: Option<(String, bool)> }
+/// Outputs of one device share its mixer: each input is there once.
+fn through(ends: &[Endpoint]) -> Vec<Through> {
+    let mut v: Vec<Through> = vec![];
+    for e in ends.iter().filter(|e| e.dir == Dir::Out) {
+        for c in &e.controls {
+            let Some(name) = &c.input else { continue };
+            let i = v.iter().position(|t| t.name == *name).unwrap_or_else(|| { v.push(Through { end: e.id.clone(), name: name.clone(), level: None, mute: None }); v.len() - 1 });
+            let t = &mut v[i];
+            if t.end != e.id { continue; }
+            match c.kind {
+                DriverKind::Level { db, min, max, .. } if c.id.ends_with(":volume") && t.level.is_none() => t.level = Some((c.id.clone(), db, min, max)),
+                DriverKind::Switch(on) if c.id.ends_with(":mute") && t.mute.is_none() => t.mute = Some((c.id.clone(), on)),
+                _ => {}
+            }
+        }
+    }
+    v.retain(|t| t.level.is_some() || t.mute.is_some());
+    v
+}
+#[cfg(test)]
+mod through_tests {
+    use super::*;
+    #[test]
+    fn each_input_is_one_strip() {
+        let c = |id: &str, input: Option<&str>, kind| DriverControl { id: id.into(), name: String::new(), kind, input: input.map(Into::into) };
+        let l = |db| DriverKind::Level { db, min: -50.0, max: 0.0, step: 1.0 };
+        let end = |id: &str| Endpoint { id: id.into(), name: String::new(), card: String::new(), dir: Dir::Out, channels: vec![], muted: false, default: false, ports: vec![], port: String::new(), formats: vec![], format: String::new(),
+            controls: vec![c("2:volume", None, l(0.0)), c("6:volume", Some("Line In"), l(-10.0)), c("7:mute", Some("Line In"), DriverKind::Switch(true)), c("9:volume", Some("USB Host"), l(-5.0))], layout: String::new(), speakers: vec![] };
+        let v = through(&[end("a"), end("b")]);
+        assert_eq!(v, [Through { end: "a".into(), name: "Line In".into(), level: Some(("6:volume".into(), -10.0, -50.0, 0.0)), mute: Some(("7:mute".into(), true)) },
+            Through { end: "a".into(), name: "USB Host".into(), level: Some(("9:volume".into(), -5.0, -50.0, 0.0)), mute: None }]);
+    }
+}
 fn is_mic(name: &str) -> bool { let n = name.to_lowercase(); n.starts_with("mic") || n.contains(" mic") }

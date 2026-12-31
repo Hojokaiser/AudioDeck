@@ -15,13 +15,13 @@ mkdir -p dist
 [ $# -gt 0 ] || set -- flatpak store
 
 extras() { # licences and guides for a download folder
-  mkdir -p "$1"; sed '/^| !\[/d; /^| | |$/d; /^|---|---|$/d' README.md > "$1/README.md"; cp assets/fonts/Inter-LICENSE.txt assets/fonts/MDI-LICENSE.txt "$1/"
+  mkdir -p "$1"; sed '/^| !\[/d; /^| | |$/d; /^|---|---|$/d' README.md > "$1/README.md"; cp LICENSE "$1/LICENSE.txt"; cp NOTICE "$1/NOTICE.txt"; cp assets/fonts/Inter-LICENSE.txt assets/fonts/MDI-LICENSE.txt "$1/"
 }
 
 flatpak() {
   local id=org.audiodeck.AudioDeck c="${XDG_CACHE_HOME:-$HOME/.cache}/audiodeck-build" b
   if command -v flatpak-builder >/dev/null; then b=(flatpak-builder); else b=(command flatpak run --no-documents-portal org.flatpak.Builder); fi
-  "${b[@]}" --user --force-clean --disable-rofiles-fuse --state-dir="$c/flatpak-state" --repo="$c/flatpak-repo" "$c/flatpak-app" "packaging/flatpak/$id.yml"
+  "${b[@]}" --user --force-clean --ccache --disable-rofiles-fuse --state-dir="$c/flatpak-state" --repo="$c/flatpak-repo" "$c/flatpak-app" "packaging/flatpak/$id.yml"
   # the runtime is fetched from Flathub when the file is installed
   command flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo "$c/flatpak-repo" "dist/AudioDeck-$V.flatpak" "$id"
   cp -r "$c/flatpak-app/files" "$W/files"; rm -rf "$c/flatpak-app"
@@ -40,7 +40,7 @@ appimage() { # the program from the Flatpak as one file that runs without instal
   mkdir -p "$d/usr/share/audiodeck"; cp -r "$f/share/audiodeck/profiles" "$d/usr/share/audiodeck/"
   install -Dm644 "packaging/flatpak/$id.metainfo.xml" "$d/usr/share/metainfo/$id.appdata.xml"
   install -Dm644 packaging/flatpak/icon.svg "$d/usr/share/icons/hicolor/scalable/apps/$id.svg"
-  install -Dm644 -t "$d/usr/share/licenses/audiodeck" LICENSE assets/fonts/Inter-LICENSE.txt assets/fonts/MDI-LICENSE.txt
+  install -Dm644 -t "$d/usr/share/licenses/audiodeck" LICENSE NOTICE assets/fonts/Inter-LICENSE.txt assets/fonts/MDI-LICENSE.txt
   install -Dm644 "packaging/flatpak/$id.desktop" "$d/$id.desktop"
   cp packaging/flatpak/icon.svg "$d/$id.svg"; ln -s "$id.svg" "$d/.DirIcon"; ln -s usr/bin/audiodeck "$d/AppRun"
   chmod -R u+rwX,go+rX "$d"

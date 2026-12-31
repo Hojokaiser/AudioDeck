@@ -2,7 +2,6 @@
 //! They carry no brand, and their trim has the colour of the app's theme.
 
 use super::theme::{Images, Palette, semi};
-use eframe::egui::epaint::{PathShape, PathStroke};
 use eframe::egui::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,9 +25,6 @@ fn ramp(stops: &[(Color32, f32)], t: f32) -> Color32 {
 fn greys(s: Stops, t: f32) -> Color32 { ramp(&s.iter().map(|x| (c(x.0), x.1)).collect::<Vec<_>>(), t) }
 /// Polished metal: dark edge, bright sheen, dark edge. `t` runs from one corner to the other.
 fn metal(trim: Color32, t: f32) -> Color32 { ramp(&[(shade(trim, 0.72), 0.0), (mix(trim, Color32::WHITE, 0.45), 0.48), (trim, 0.6), (shade(trim, 0.62), 1.0)], t) }
-
-const DARK: Stops = &[(0x3A3D44, 0.0), (0x121315, 1.0)];
-const SUEDE: Stops = &[(0x2A2B30, 0.0), (0x17181B, 1.0)];
 
 /// Painter with its own coordinates: origin, scale and tilt.
 struct Art<'a> { q: &'a Painter, o: Pos2, k: f32, turn: emath::Rot2 }
@@ -62,8 +58,6 @@ impl Art<'_> {
     fn glow(&self, x: f32, y: f32, rx: f32, ry: f32, col: Color32) { self.ell(x, y, rx, ry, |u, v| { let d = vec2(u - 0.5, v - 0.5).length() * 2.0; col.gamma_multiply((1.0 - d).clamp(0.0, 1.0)) }); }
     fn ring(&self, x: f32, y: f32, rx: f32, ry: f32) -> Vec<Pos2> { (0..=72).map(|i| { let (s, co) = (i as f32 / 72.0 * std::f32::consts::TAU).sin_cos(); self.at(x + co * rx, y + s * ry) }).collect() }
     fn outline(&self, x: f32, y: f32, rx: f32, ry: f32, w: f32, col: Color32) { self.q.add(Shape::closed_line(self.ring(x, y, rx, ry), Stroke::new(w * self.k, col))); }
-    fn stitch(&self, pts: &[Pos2], col: Color32) { self.q.extend(Shape::dashed_line(pts, Stroke::new(1.1 * self.k, col), 2.6 * self.k, 2.6 * self.k)); }
-    fn dots(&self, pts: &[Pos2]) { self.q.extend(Shape::dotted_line(pts, Color32::from_white_alpha(30), 4.6 * self.k, 0.7 * self.k)); }
     /// Rounded box (left, top, width, height), coloured like `ell`.
     fn slab(&self, x: f32, y: f32, w: f32, h: f32, r: f32, f: impl Fn(f32, f32) -> Color32) {
         let mut m = Mesh::default();
@@ -80,19 +74,6 @@ impl Art<'_> {
         self.q.add(Shape::mesh(m));
         let edge: Vec<_> = (0..=nx).map(|i| (col(i), inset(col(i)))).chain((0..=nx).rev().map(|i| (col(i), h - inset(col(i))))).map(|(a, b)| self.at(x + a, y + b)).collect();
         self.q.add(Shape::closed_line(edge, Stroke::new(0.8, shade(f(0.0, 0.5), 0.9).gamma_multiply(0.7))));
-    }
-    /// Round-ended line whose colour follows its height (0 top – 1 bottom).
-    fn tube(&self, pts: Vec<Pos2>, w: f32, f: impl Fn(f32) -> Color32 + Send + Sync + Clone + 'static) {
-        let w = w * self.k;
-        let (top, bottom) = pts.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.y), a.1.max(p.y)));
-        let (top, span) = (top - w / 2.0, (bottom - top + w).max(1.0));
-        for e in [pts[0], *pts.last().unwrap()] { self.q.circle_filled(e, w / 2.0 - 0.3, f((e.y - top) / span)); }
-        let g = f.clone();
-        self.q.add(PathShape { points: pts, closed: false, fill: Color32::TRANSPARENT, stroke: PathStroke::new_uv(w, move |_, p| g((p.y - top) / span)) });
-    }
-    fn curve(&self, p: [(f32, f32); 4]) -> Vec<Pos2> {
-        (0..=48).map(|i| { let t = i as f32 / 48.0; let u = 1.0 - t; let b = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-            self.at((0..4).map(|j| p[j].0 * b[j]).sum(), (0..4).map(|j| p[j].1 * b[j]).sum()) }).collect()
     }
 }
 

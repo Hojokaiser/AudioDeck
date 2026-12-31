@@ -1,10 +1,15 @@
 //! Chromecast and DLNA, the way VLC does it: AudioDeck serves the sound itself as a stream on the home network
 //! and tells the device to play that stream. The protocol part is the same on every system; the sound comes from
-//! the output made for the device (Linux: a PipeWire output whose sound AudioDeck records).
+//! the output made for the device (Linux: a PipeWire output whose sound AudioDeck records), or on Windows from
+//! everything the computer plays.
 //!
 //! Chromecasts get their sound live instead where they can (`streaming`); this way is what always works.
 //! A device is only woken while something plays on its output, and let go after a minute of silence.
 
+#[cfg(windows)]
+mod aac;
+#[cfg(any(windows, test))]
+mod airplay;
 mod streaming;
 
 use crate::net::{Kind, Target};
@@ -21,13 +26,21 @@ const CHANNELS: u16 = 2;
 const BLOCK: usize = (RATE as usize / 50) * CHANNELS as usize * 2;
 /// Let the device go after this much silence.
 const QUIET: Duration = Duration::from_secs(60);
-/// Seconds of sound a device gets ahead when it connects; it plays this much later than the computer.
-const LEAD: f32 = 10.0;
+/// After a failure, try again this much later.
+const AGAIN: Duration = Duration::from_secs(3);
 
 /// One sender per Chromecast or DLNA device in use.
 #[derive(Default)]
-pub struct Casts { running: HashMap<String, Running>, pub errors: Arc<Mutex<Vec<String>>> }
-struct Running { target: Target, stop: Arc<AtomicBool>, delay: Arc<AtomicU32>, status: Arc<Mutex<Status>> }
+pub struct Casts { running: HashMap<String, Running>, /// Why one doesn't play, by device, and since when.
+    errors: Arc<Mutex<HashMap<String, (String, Instant)>>> }
+struct Running {
+    thread: Option<std::thread::JoinHandle<()>>,
+    target: Target, stop: Arc<AtomicBool>, delay: Arc<AtomicU32>,
+    /// Of a group's speakers: how much later each plays.
+    trims: Arc<Vec<AtomicU32>>,
+    /// One, or one for each speaker of a group.
+    status: Arc<Vec<Mutex<Status>>>,
+}
 
 /// How a device is doing, for the user to see.
 #[derive(Debug, Clone, Default)]
@@ -38,6 +51,8 @@ pub struct Status {
     /// Pieces of the last ten seconds that came too late to be heard, and how many there were.
     pub late: u32, pub of: u32,
     pub note: String,
+    /// It isn't where it was: a search may find it at a new address.
+    pub lost: bool,
 }
 
 /// Why playing didn't start.
@@ -51,28 +66,65 @@ fn loud(block: &[u8]) -> bool { block.chunks_exact(2).any(|s| i16::from_le_bytes
 impl Casts {
     /// Start what is new, stop what is gone. Cheap to call often.
     pub fn follow(&mut self, targets: &[Target]) {
-        let want: Vec<&Target> = targets.iter().filter(|t| t.used == crate::net::Use::Output && matches!(t.kind(), Kind::Chromecast | Kind::Sonos | Kind::Dlna | Kind::AirPlay)).collect();
+        let want: Vec<&Target> = targets.iter().filter(|t| t.used == crate::net::Use::Output && t.kind().here() && (cfg!(windows) || !matches!(t.kind(), Kind::AudioDeck | Kind::Vban)) && (t.kind() != Kind::Theater || !t.members.is_empty())).collect();
+        // what a running stream takes over by itself
+        let fixed = |t: &Target| {
+            let mut t = t.clone();
+            // what a Chromecast says about itself changes with what it plays
+            if t.kind() == Kind::Chromecast { t.info.clear(); }
+            if t.kind() == Kind::Theater { t.name.clear(); for m in &mut t.members { (m.later, m.id, m.what, m.inside) = (0, String::new(), String::new(), vec![]); } }
+            t
+        };
         self.running.retain(|k, r| {
-            // another delay is agreed on while it plays; everything else starts over
-            let keep = want.iter().any(|w| w.key() == *k && Target { delay: r.target.delay, ..(*w).clone() } == r.target);
+            let keep = want.iter().any(|w| w.key() == *k && fixed(w) == fixed(&r.target));
             if !keep { r.stop.store(true, Relaxed); }
             keep
         });
         for t in want {
-            if let Some(r) = self.running.get(&t.key()) { r.delay.store(t.accepted(), Relaxed); continue; }
-            let r = Running { target: t.clone(), stop: Default::default(), delay: Arc::new(AtomicU32::new(t.accepted())), status: Default::default() };
-            let (t2, s2, d2, st2, errors) = (t.clone(), r.stop.clone(), r.delay.clone(), r.status.clone(), self.errors.clone());
-            let _ = std::thread::Builder::new().name("cast".into()).spawn(move || if let Err(e) = run(&t2, &s2, &d2, &st2) { errors.lock().unwrap().push(format!("{}: {e}", t2.name)); });
+            if let Some(r) = self.running.get(&t.key()) { r.delay.store(t.delay().unwrap_or(0), Relaxed); for (x, m) in r.trims.iter().zip(&t.members) { x.store(m.later, Relaxed); } continue; }
+            let mut r = Running { thread: None, target: t.clone(), stop: Default::default(), delay: Arc::new(AtomicU32::new(t.delay().unwrap_or(0))),
+                trims: Arc::new(t.members.iter().map(|m| AtomicU32::new(m.later)).collect()), status: Arc::new((0..t.members.len().max(1)).map(|_| Default::default()).collect()) };
+            let (t2, s2, d2, x2, st2, errors) = (t.clone(), r.stop.clone(), r.delay.clone(), r.trims.clone(), r.status.clone(), self.errors.clone());
+            r.thread = std::thread::Builder::new().name("cast".into()).spawn(move || {
+                let mut failed = 0;
+                while !s2.load(Relaxed) {
+                    let begin = Instant::now();
+                    let end = if t2.kind() == Kind::Theater { streaming::run_group(&t2, &format!("audiodeck-cast-{}", t2.node()), &s2, &d2, &x2, &st2) } else { run(&t2, &s2, &d2, &st2[0]) };
+                    let Err(e) = end else { continue };
+                    // its output isn't there yet, or went away with the sound server: that passes, so only what stays is worth telling
+                    failed = if begin.elapsed() > AGAIN * 2 { 1 } else { failed + 1 };
+                    if failed > 3 { errors.lock().unwrap().insert(t2.key(), (format!("{}: {e}", t2.name), Instant::now())); }
+                    let wait = Instant::now();
+                    while wait.elapsed() < AGAIN && !s2.load(Relaxed) { std::thread::sleep(Duration::from_millis(100)); }
+                }
+                errors.lock().unwrap().remove(&t2.key());
+            }).ok();
             self.running.insert(t.key(), r);
         }
     }
-    pub fn status(&self, key: &str) -> Option<Status> { self.running.get(key).map(|r| r.status.lock().unwrap().clone()) }
+    /// What keeps failing now.
+    pub fn errors(&self) -> Vec<String> { self.errors.lock().unwrap().values().filter(|e| e.1.elapsed() < AGAIN * 2).map(|e| e.0.clone()).collect() }
+    /// Lets every device go: each is told to stop, so none waits for sound that won't come. One that doesn't answer isn't waited for.
+    pub fn close(&mut self) {
+        for r in self.running.values() { r.stop.store(true, Relaxed); }
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_millis(2500) && self.running.values().any(|r| r.thread.as_ref().is_some_and(|t| !t.is_finished())) { std::thread::sleep(Duration::from_millis(20)); }
+        self.running.clear();
+    }
+    /// Whether something in use isn't where it was.
+    pub fn lost(&self) -> bool { self.running.values().any(|r| r.status.iter().any(|s| s.lock().unwrap().lost)) }
+    pub fn status(&self, key: &str) -> Option<Status> { self.member_status(key, 0) }
+    /// Of the speaker with this number in a group.
+    pub fn member_status(&self, key: &str, i: usize) -> Option<Status> { self.running.get(key)?.status.get(i).map(|s| s.lock().unwrap().clone()) }
 }
 impl Drop for Casts { fn drop(&mut self) { for r in self.running.values() { r.stop.store(true, Relaxed); } } }
 
 /// Records the device's output; while there is sound, the device plays it from our stream.
 fn run(t: &Target, stop: &AtomicBool, delay: &AtomicU32, status: &Mutex<Status>) -> Result<(), String> {
     let source = format!("audiodeck-cast-{}", t.node());
+    if matches!(t.kind(), Kind::AudioDeck | Kind::Vban) { return vban(t, &source, stop); }
+    #[cfg(windows)]
+    if t.kind() == Kind::AirPlay { return airplay_run(t, &source, stop, delay, status); }
     if t.kind() == Kind::Chromecast {
         if !t.buffered {
             match streaming::run(t, &source, stop, delay, status) {
@@ -86,12 +138,87 @@ fn run(t: &Target, stop: &AtomicBool, delay: &AtomicU32, status: &Mutex<Status>)
     }
     run_from(t, &source, stop)
 }
+/// AirPlay: the speaker is woken while there is sound, and let go after a minute of silence.
+#[cfg(windows)]
+fn airplay_run(t: &Target, source: &str, stop: &AtomicBool, delay: &AtomicU32, status: &Mutex<Status>) -> Result<(), String> {
+    let mut block = [0u8; airplay::STEP * 4];
+    let open = || Recorder::open_at(source, airplay::RATE);
+    while !stop.load(Relaxed) {
+        let mut rec = open()?;
+        while !loud(&block) { if stop.load(Relaxed) { return Ok(()); } if !rec.read(&mut block) { return Err("the sound stopped".into()); } }
+        drop(rec);
+        let ms = delay.load(Relaxed);
+        let failed = match airplay::Speaker::start(t, ms) {
+            Ok(mut s) => {
+                *status.lock().unwrap() = Status { playing: true, delay: ms, ..Default::default() };
+                let mut rec = open()?;
+                let mut heard = Instant::now();
+                loop {
+                    if stop.load(Relaxed) { return Ok(()); }
+                    if !rec.read(&mut block) { break Some("the sound stopped".to_string()); }
+                    if loud(&block) { heard = Instant::now(); }
+                    if heard.elapsed() > QUIET { break None; }
+                    if let Err(e) = s.send(&block) { break Some(e); }
+                }
+            }
+            Err(e) => Some(e),
+        };
+        *status.lock().unwrap() = Status { note: failed.as_ref().map_or(String::new(), |e| format!("Doesn't play: {e}. Trying again in a minute.")), ..Default::default() };
+        let begin = Instant::now();
+        while failed.is_some() && begin.elapsed() < Duration::from_secs(60) && !stop.load(Relaxed) { std::thread::sleep(Duration::from_millis(100)); }
+        block.fill(0);
+    }
+    Ok(())
+}
+/// To another computer, as VBAN: plain sound in small packets, sent only while there is some. (On Linux PipeWire does it.)
+fn vban(t: &Target, source: &str, stop: &AtomicBool) -> Result<(), String> {
+    let port = if t.kind() == Kind::AudioDeck { crate::net::AUDIODECK_PORT } else { t.port };
+    let ip: IpAddr = t.ip.parse().map_err(|_| "no address".to_string())?;
+    let to = UdpSocket::bind(if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).map_err(|e| e.to_string())?;
+    let name = crate::net::vban_name(&crate::net::computer_name());
+    let mut rec = Recorder::open(source, CHANNELS as u8, VBAN_BLOCK)?;
+    let mut block = [0u8; VBAN_BLOCK];
+    let (mut number, mut heard): (u32, Option<Instant>) = (0, None);
+    while !stop.load(Relaxed) {
+        if !rec.read(&mut block) { return Err("the sound stopped".into()); }
+        if loud(&block) { heard = Some(Instant::now()); }
+        // a little silence after the end, so the other side runs empty without a click
+        if heard.is_none_or(|h| h.elapsed() > Duration::from_secs(2)) { continue; }
+        let _ = to.send_to(&vban_packet(&name, number, &block), (ip, port));
+        number = number.wrapping_add(1);
+    }
+    Ok(())
+}
+/// 256 samples of 16 bit stereo: what fits into one network packet.
+const VBAN_BLOCK: usize = 1024;
+fn vban_packet(name: &str, number: u32, block: &[u8]) -> Vec<u8> {
+    // 48 kHz is number 3 in VBAN's list; 1: 16 bit
+    let mut p = b"VBAN".to_vec();
+    p.extend([3, (block.len() / 4 - 1) as u8, CHANNELS as u8 - 1, 1]);
+    let mut n = [0u8; 16];
+    for (a, b) in n.iter_mut().zip(name.bytes()) { *a = b; }
+    p.extend(n); p.extend(number.to_le_bytes()); p.extend(block);
+    p
+}
+#[cfg(test)]
+mod vban_tests {
+    #[test]
+    fn its_packets_are_understood() {
+        let p = super::vban_packet("Desk", 7, &[1; super::VBAN_BLOCK]);
+        assert_eq!((p.len(), p[5], p[7]), (28 + 1024, 255, 1));
+        assert_eq!(p[24..28], [7, 0, 0, 0]);
+        assert_eq!(crate::net::vban_header(&p), Some(("Desk".into(), 48000, 2)));
+    }
+}
 fn run_from(t: &Target, source: &str, stop: &AtomicBool) -> Result<(), String> {
     let mut rec = Recorder::open(source, CHANNELS as u8, BLOCK)?;
     let listeners: Listeners = Default::default();
     let server = TcpListener::bind(("0.0.0.0", 0)).map_err(|e| e.to_string())?;
     let port = server.local_addr().map_err(|e| e.to_string())?.port();
-    { let l = listeners.clone(); std::thread::spawn(move || serve(server, l)); }
+    // a Chromecast that can't play live gets the usual buffer, not the short live delay
+    let lead = t.delay_as(1).unwrap_or(0);
+    let over = Over(Default::default());
+    { let (l, o) = (listeners.clone(), over.0.clone()); std::thread::spawn(move || serve(server, l, lead, &o)); }
     let ip: IpAddr = t.ip.parse().map_err(|_| "no address".to_string())?;
     let url = format!("http://{}:{port}/audiodeck.wav", local_ip(ip).ok_or("not on the same network")?);
     let last_sound: Mutex<Option<Instant>> = Mutex::new(None);
@@ -139,14 +266,51 @@ fn local_ip(to: IpAddr) -> Option<IpAddr> {
 
 // ---- the stream: an endless WAV file over HTTP, one copy per connection
 type Listeners = Arc<Mutex<Vec<mpsc::SyncSender<Arc<Vec<u8>>>>>>;
-fn serve(server: TcpListener, listeners: Listeners) {
-    for c in server.incoming().flatten() {
+/// `lead`: milliseconds of silence a device gets ahead when it connects; it plays this much later than the computer.
+fn serve(server: TcpListener, listeners: Listeners, lead: u32, over: &AtomicBool) {
+    if server.set_nonblocking(true).is_err() { return; }
+    while !over.load(Relaxed) {
+        let Ok((c, _)) = server.accept() else { std::thread::sleep(Duration::from_millis(100)); continue };
+        if c.set_nonblocking(false).is_err() { continue; }
         let l = listeners.clone();
-        std::thread::spawn(move || { let _ = client(c, l); });
+        std::thread::spawn(move || { let _ = client(c, l, lead); });
+    }
+    // the connections end with their sound
+    listeners.lock().unwrap().clear();
+}
+/// Ends the server with the stream it is for, however that ends.
+struct Over(Arc<AtomicBool>);
+impl Drop for Over { fn drop(&mut self) { self.0.store(true, Relaxed); } }
+#[cfg(test)]
+mod serve_tests {
+    use super::*;
+    /// A device that is playing when its stream ends: its connection and the server both go.
+    #[test]
+    fn nothing_stays_after_a_stream() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        let (listeners, over): (Listeners, _) = (Default::default(), Over(Default::default()));
+        let t = { let (l, o) = (listeners.clone(), over.0.clone()); std::thread::spawn(move || serve(server, l, 0, &o)) };
+        let mut c = TcpStream::connect(at).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        c.write_all(b"GET /audiodeck.wav HTTP/1.1\r\n\r\n").unwrap();
+        for _ in 0..100 { if !listeners.lock().unwrap().is_empty() { break; } std::thread::sleep(Duration::from_millis(20)); }
+        assert_eq!(listeners.lock().unwrap().len(), 1);
+        drop(over);
+        t.join().unwrap();
+        // its end arrives, instead of a wait without end
+        let mut all = vec![];
+        c.read_to_end(&mut all).unwrap();
+        assert!(all.starts_with(b"HTTP/1.1 200"));
+        for _ in 0..100 { if Arc::strong_count(&listeners) == 1 { break; } std::thread::sleep(Duration::from_millis(20)); }
+        assert_eq!(Arc::strong_count(&listeners), 1);
+        assert!(TcpStream::connect(at).is_err());
     }
 }
-fn client(mut c: TcpStream, listeners: Listeners) -> std::io::Result<()> {
+fn client(mut c: TcpStream, listeners: Listeners, lead: u32) -> std::io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(5)))?;
+    // a device that vanished must not hold its connection
+    c.set_write_timeout(Some(Duration::from_secs(20)))?;
     let mut head = [0u8; 2048];
     let n = c.read(&mut head)?;
     let ask = String::from_utf8_lossy(&head[..n]);
@@ -154,12 +318,12 @@ fn client(mut c: TcpStream, listeners: Listeners) -> std::io::Result<()> {
     if ask.starts_with("HEAD") { return c.write_all(&out); }
     out.extend(wav_header());
     // a few seconds ahead at once: Cast devices wait to buffer when a stream only comes as fast as it plays
-    out.extend(std::iter::repeat_n(0u8, (RATE as f32 * LEAD) as usize * CHANNELS as usize * 2));
+    out.extend(std::iter::repeat_n(0u8, (RATE / 1000 * lead) as usize * CHANNELS as usize * 2));
     c.write_all(&out)?;
     // about a second may wait; a client that falls further behind loses sound instead of delaying everyone
     let (tx, rx) = mpsc::sync_channel(50);
     listeners.lock().unwrap().push(tx);
-    for b in rx { c.write_all(&b)?; }
+    while let Ok(b) = rx.recv_timeout(Duration::from_secs(5)) { c.write_all(&b)?; }
     Ok(())
 }
 fn wav_header() -> Vec<u8> {
@@ -190,11 +354,8 @@ impl Session {
 #[cfg(target_os = "linux")]
 fn airplay(t: &Target) -> Result<std::process::Child, String> {
     use std::process::Stdio;
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("audiodeck");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let conf = dir.join(format!("{}.conf", t.node()));
-    let text = format!("context.properties = {{ log.level = 0 }}\ncontext.spa-libs = {{ audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }}\n\
-context.modules = [\n  {{ name = libpipewire-module-rt args = {{ nice.level = -11 }} flags = [ ifexists nofail ] }}\n  {{ name = libpipewire-module-protocol-native }}\n  {{ name = libpipewire-module-client-node }}\n  {{ name = libpipewire-module-adapter }}\n{}]\n", crate::net::airplay_modules(t));
+    let conf = crate::outputs::conf(&t.node()).map_err(|e| e.to_string())?;
+    let text = format!("{}{}]\n", crate::outputs::HEAD, crate::net::airplay_modules(t));
     std::fs::write(&conf, text).map_err(|e| e.to_string())?;
     let mut c = crate::system::pipewire();
     c.arg("-c").arg(&conf).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -239,6 +400,29 @@ const NS_CONNECTION: &str = "urn:x-cast:com.google.cast.tp.connection";
 const NS_HEARTBEAT: &str = "urn:x-cast:com.google.cast.tp.heartbeat";
 const NS_RECEIVER: &str = "urn:x-cast:com.google.cast.receiver";
 const NS_MEDIA: &str = "urn:x-cast:com.google.cast.media";
+/// Asks a group made in Google Home who is in it. Starts nothing and disturbs nothing.
+pub fn zone(ip: &str, port: u16) -> Option<crate::net::Zone> {
+    const NS: &str = "urn:x-cast:com.google.cast.multizone";
+    let mut c = Cast::connect(ip, port, "").ok()?;
+    c.send("receiver-0", NS_CONNECTION, r#"{"type":"CONNECT"}"#).ok()?;
+    c.send("receiver-0", NS, r#"{"type":"GET_STATUS","requestId":1}"#).ok()?;
+    let begin = Instant::now();
+    while begin.elapsed() < Duration::from_secs(5) {
+        let Some((ns, p)) = c.receive().ok()? else { continue };
+        if ns != NS { continue; }
+        let z = read_zone(&p);
+        if z.is_some() { return z; }
+    }
+    None
+}
+fn read_zone(p: &str) -> Option<crate::net::Zone> {
+    let v: serde_json::Value = serde_json::from_str(p).ok()?;
+    if v["type"] != "MULTIZONE_STATUS" { return None; }
+    let pair = v["status"]["isMultichannel"] == true;
+    let list = v["status"][if pair { "multichannelDevices" } else { "devices" }].as_array().cloned().unwrap_or_default();
+    let text = |x: &serde_json::Value| x.as_str().unwrap_or("").to_string();
+    Some(crate::net::Zone { pair, inside: list.iter().map(|d| (text(&d["deviceId"]).replace('-', "").to_lowercase(), text(&d["name"]))).filter(|d| !d.0.is_empty()).collect() })
+}
 /// Google's Default Media Receiver, which plays a stream from an address.
 const PLAYER: &str = "CC1AD845";
 
@@ -379,6 +563,18 @@ use crate::system::record::Recorder;
 mod tests {
     use super::*;
     #[test]
+    fn google_groups_say_who_is_in_them() {
+        let z = read_zone(r#"{"type":"MULTIZONE_STATUS","status":{"devices":[{"deviceId":"AB-12","name":"One"},{"deviceId":"cd34","name":"Two"}],"isMultichannel":false}}"#).unwrap();
+        assert_eq!(z, crate::net::Zone { pair: false, inside: vec![("ab12".into(), "One".into()), ("cd34".into(), "Two".into())] });
+        let z = read_zone(r#"{"type":"MULTIZONE_STATUS","status":{"devices":[],"isMultichannel":true,"multichannelDevices":[{"deviceId":"1","name":"L"}]}}"#).unwrap();
+        assert!(z.pair && z.inside.len() == 1);
+        assert!(read_zone(r#"{"type":"RECEIVER_STATUS"}"#).is_none());
+        // a speaker can't play for a group and for itself
+        let m = |id: &str, inside: Vec<(String, String)>| crate::net::Member { id: id.into(), name: id.into(), inside, ..Default::default() };
+        let group = m("g", vec![("ab12".into(), "One".into())]);
+        assert_eq!((group.shares(&m("ab12", vec![])), group.shares(&m("tv", vec![]))), (Some("One".into()), None));
+    }
+    #[test]
     fn cast_messages_read_back() {
         let mut m = vec![0x08, 0x00];
         for (tag, s) in [(0x12u8, "sender-0"), (0x1a, "receiver-0"), (0x22, NS_RECEIVER)] { field(&mut m, tag, s.as_bytes()); }
@@ -441,7 +637,7 @@ mod live {
         let listeners: Listeners = Default::default();
         let server = TcpListener::bind(("0.0.0.0", 0)).unwrap();
         let port = server.local_addr().unwrap().port();
-        { let l = listeners.clone(); std::thread::spawn(move || serve(server, l)); }
+        { let l = listeners.clone(); std::thread::spawn(move || serve(server, l, 10000, &AtomicBool::new(false))); }
         let url = format!("http://{}:{port}/audiodeck.wav", local_ip(t.ip.parse().unwrap()).unwrap());
         eprintln!("playing {url} on {}", t.name);
         let mut s = Session::start(t, &url).expect("start");

@@ -10,6 +10,8 @@ pub struct Hid {
     file: File,
     input: Receiver<Vec<u8>>,
     stop: Arc<AtomicBool>,
+    /// what `turn` locks; None only if Windows allows no file for it
+    queue: Option<File>,
     #[cfg(windows)] reader: std::sync::Arc<File>,
 }
 
@@ -22,6 +24,11 @@ impl Hid {
         let file = open()?;
         // Windows serialises I/O on one handle, so a waiting read would block writes: use a second handle.
         let reader = Arc::new(open()?);
+        // Linux locks the device itself, so it counts across sandboxes; Windows can only lock a real file
+        #[cfg(unix)]
+        let queue = open().ok();
+        #[cfg(windows)]
+        let queue = OpenOptions::new().create(true).write(true).truncate(false).open(std::env::temp_dir().join("audiodeck-device.lock")).ok();
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, input) = channel();
         let (r, s) = (reader.clone(), stop.clone());
@@ -35,11 +42,19 @@ impl Hid {
                 }
             }
         }).map_err(|e| e.to_string())?;
-        Ok(Hid { file, input, stop, #[cfg(windows)] reader })
+        Ok(Hid { file, input, stop, queue, #[cfg(windows)] reader })
     }
 
+    /// Waits until no other AudioDeck window talks to the device, and keeps them waiting until this is dropped.
+    /// A Sound Blaster X7 asked by several at once stops answering until it is switched off and on.
+    pub fn turn(&self) -> Turn<'_> { Turn::wait(self.queue.as_ref()) }
+
     /// `report[0]` is the report id (0 for devices without numbered reports).
-    pub fn send(&self, report: &[u8]) -> Result<(), String> { send(&self.file, report).map_err(|e| format!("The device didn't accept the command: {e}")) }
+    pub fn send(&self, report: &[u8]) -> Result<(), String> { send(&self.file, report).map_err(|e| {
+        #[cfg(target_os = "linux")]
+        if matches!(e.raw_os_error(), Some(libc::EPROTO | libc::ETIMEDOUT)) { return "The device stopped answering. Switch it off and on again.".into(); }
+        format!("The device didn't accept the command: {e}")
+    }) }
 
     /// Next input report, or None on timeout.
     pub fn recv(&self, wait: Duration) -> Result<Option<Vec<u8>>, String> {
@@ -51,6 +66,10 @@ impl Hid {
     }
     pub fn drain(&self) { while self.input.try_recv().is_ok() {} }
 }
+
+pub struct Turn<'a>(Option<&'a File>);
+impl<'a> Turn<'a> { fn wait(f: Option<&'a File>) -> Turn<'a> { Turn(f.filter(|f| f.lock().is_ok())) } }
+impl Drop for Turn<'_> { fn drop(&mut self) { if let Some(f) = self.0 { let _ = f.unlock(); } } }
 
 impl Drop for Hid {
     fn drop(&mut self) {
@@ -117,5 +136,29 @@ pub fn interfaces() -> Vec<String> {
         let mut buf = vec![0u16; len as usize];
         if CM_Get_Device_Interface_ListW(&guid, PCWSTR::null(), &mut buf, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS { return vec![]; }
         buf.split(|c| *c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn windows_take_turns() {
+        let path = std::env::temp_dir().join(format!("audiodeck-turn-{}", std::process::id()));
+        let busy = Arc::new(AtomicBool::new(false));
+        let all: Vec<_> = (0..6).map(|_| {
+            let (path, busy) = (path.clone(), busy.clone());
+            std::thread::spawn(move || {
+                let f = OpenOptions::new().create(true).write(true).truncate(false).open(path).unwrap();
+                for _ in 0..10 {
+                    let _turn = Turn::wait(Some(&f));
+                    assert!(!busy.swap(true, Ordering::SeqCst), "two at once");
+                    std::thread::sleep(Duration::from_millis(1));
+                    busy.store(false, Ordering::SeqCst);
+                }
+            })
+        }).collect();
+        for t in all { t.join().unwrap(); }
+        let _ = std::fs::remove_file(path);
     }
 }

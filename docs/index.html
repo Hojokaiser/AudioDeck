@@ -76,7 +76,7 @@ th,td{text-align:left;vertical-align:top;padding:14px 16px 14px 0;border-top:1px
 thead th{border:0;font-size:19px}tbody th{font-weight:400}
 td{font-weight:700}td.no{font-weight:400;color:var(--soft)}
 .get{background:#0a1a3c}
-.coffee{background:#ffc247;color:#1d1503}.coffee .in{display:flex;flex-wrap:wrap;gap:24px 48px;align-items:center;justify-content:space-between}.coffee p{max-width:52ch;margin-top:14px;color:#4a3608}.coffee .btn{background:#1d1503;color:#fff}.coffee .btn:hover{background:#3d2d08}.coffee .btn.alt{background:#fff;color:#1d1503}.coffee .btn.alt:hover{background:#fff3d6}
+.coffee{padding-block:0}.coffee .in{padding-block:28px;text-align:center}.coffee p{margin:0 auto;font-size:16px;color:var(--soft)}.coffee a{color:inherit;text-underline-offset:4px}.coffee a:hover{color:#fff}
 .files{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:36px}
 .files section{background:#07122b;border-radius:14px;padding:clamp(20px,2.6vw,32px);display:grid;gap:22px;align-content:start}
 .files h3{font-size:26px}
@@ -90,7 +90,7 @@ footer{font-size:15px;color:var(--soft)}footer .in{display:grid;gap:14px}footer 
 </head>
 <body>
 <header class="top"><div class="in">
-  <nav aria-label="Main"><b><img src="page/icon.svg" width="34" height="34" alt="">AudioDeck</b><a class="x" href="#mixer">Mixer</a><a class="x" href="#network">Network speakers</a><a class="x" href="#systems">Linux and Windows</a><a class="x" href="#coffee">Buy me a coffee</a><a href="https://github.com/Hojokaiser/AudioDeck">GitHub</a></nav>
+  <nav aria-label="Main"><b><img src="page/icon.svg" width="34" height="34" alt="">AudioDeck</b><a class="x" href="#mixer">Mixer</a><a class="x" href="#network">Network speakers</a><a class="x" href="#systems">Linux and Windows</a><a href="https://github.com/Hojokaiser/AudioDeck">GitHub</a></nav>
   <div class="intro">
     <h1>One control panel for every sound card</h1>
     <div><p class="soft">Volume, equalizer, speakers and apps in one place, whichever brand you plug in. Free and open source, for Linux and Windows.</p>
@@ -124,10 +124,10 @@ footer{font-size:15px;color:var(--soft)}footer .in{display:grid;gap:14px}footer 
   </dl>
   <h3 class="lagh">How far a Chromecast is behind your computer</h3>
   <div class="lag" role="img" aria-label="Live is about 0.15 seconds behind the computer, buffered about 10 seconds">
-    <div class="live"><strong>0.15 s</strong><i></i><small>Live, the normal way. You choose the delay you accept and see the one you get.</small></div>
+    <div class="live"><strong>0.15 s</strong><i></i><small>Live, the normal way. It finds the right delay by itself.</small></div>
     <div><strong>10 s</strong><i></i><small>Buffered, for devices that can't play live</small></div>
   </div>
-  <p style="margin-top:32px;font-size:15px">Network speakers need Linux for now. Live was measured on one speaker, over Wi-Fi.</p>
+  <p style="margin-top:32px;font-size:15px">On Windows a network speaker plays what the computer plays. Live was measured on one speaker, over Wi-Fi.</p>
 </div></section>
 
 <section class="band"><div class="in two flip">
@@ -150,7 +150,7 @@ footer{font-size:15px;color:var(--soft)}footer .in{display:grid;gap:14px}footer 
 <section class="band" id="systems"><div class="in">
   <h2>What works where</h2>
   <table><thead><tr><th></th><th scope="col">Linux</th><th scope="col">Windows</th></tr></thead><tbody id="tb"></tbody></table>
-  <p class="soft" style="margin-top:28px">The Windows version hasn't been tried on a Windows PC yet. If you try it, please <a href="https://github.com/Hojokaiser/AudioDeck/issues">tell us what doesn't work</a>.</p>
+  <p class="soft" style="margin-top:28px">The Windows version has had far less testing than the Linux one. If you try it, please <a href="https://github.com/Hojokaiser/AudioDeck/issues">tell us what doesn't work</a>.</p>
 </div></section>
 
 <section class="band get" id="get"><div class="in">
@@ -168,22 +168,20 @@ footer{font-size:15px;color:var(--soft)}footer .in{display:grid;gap:14px}footer 
   </div>
 </div></section>
 
-<section class="band coffee" id="coffee"><div class="in">
-  <div><h2>Buy me a coffee</h2>
-  <p>AudioDeck is free and stays free. If it's useful to you, you can say thanks with a coffee through PayPal.</p></div>
-  <div class="btns"><a class="btn" href="https://paypal.me/hojokaiser">Open PayPal</a><a class="btn alt" href="#get">Download AudioDeck</a></div>
+<section class="band coffee" id="coffee" aria-label="Buy me a coffee"><div class="in">
+  <p>AudioDeck is free and stays free. If you enjoy it, you can <a href="https://paypal.me/hojokaiser">buy me a coffee</a>.</p>
 </div></section>
 </main>
 
 <footer class="band"><div class="in">
-  <p><a href="https://github.com/Hojokaiser/AudioDeck">Source code</a> · <a href="https://github.com/Hojokaiser/AudioDeck/issues">Report a problem</a> · <a href="https://github.com/Hojokaiser/AudioDeck/blob/main/docs/AUTHORING.md">Make a profile</a> · MIT licence</p>
+  <p><a href="https://github.com/Hojokaiser/AudioDeck">Source code</a> · <a href="https://github.com/Hojokaiser/AudioDeck/issues">Report a problem</a> · <a href="https://github.com/Hojokaiser/AudioDeck/blob/main/docs/AUTHORING.md">Make a profile</a> · <a href="https://github.com/Hojokaiser/AudioDeck/blob/main/NOTICE">GPL-3 licence</a></p>
   <p>Built with Inter, Material Design Icons, RNNoise, and the KEMAR measurements by Bill Gardner and Keith Martin, MIT Media Lab. Chromecast, AirPlay, Sonos and the other product names belong to their owners; AudioDeck isn't made or approved by them.</p>
 </div></footer>
 
 <script>
 {
 const $=i=>document.getElementById(i);
-$('tb').innerHTML=[['Volume, speakers, mute, default device','Yes','Yes'],['Equalizer','Built in','With the free Equalizer APO'],['Virtual 7.1 for headphones','Yes','Not yet'],['Noise cancellation','Yes','Not yet'],['Chromecast, AirPlay, Sonos, DLNA and VBAN','Yes','Not yet']]
+$('tb').innerHTML=[['Volume, speakers, mute, default device','Yes','Yes'],['Equalizer','Built in','With the free Equalizer APO'],['Virtual 7.1 for headphones','Yes','With the free Equalizer APO'],['Noise cancellation','Yes','Not yet'],['Chromecast, Sonos and DLNA','Yes, Chromecast live','Yes, Chromecast live'],['VBAN','Send and receive','Send'],['AirPlay','Yes','Most speakers, not Apple\'s newer ones'],['Speaker groups','Yes','Yes']]
  .map(r=>`<tr><th scope="row">${r[0]}</th>${r.slice(1).map(x=>`<td${x=='Not yet'?' class="no"':''}>${x}</td>`).join('')}</tr>`).join('');
 
 // the newest files, straight from GitHub; without an answer the buttons open the release page

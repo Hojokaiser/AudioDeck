@@ -5,6 +5,9 @@ mod block;
 mod engine;
 #[cfg(target_os = "linux")]
 pub use engine::module;
+#[cfg(windows)]
+pub use engine::{FOLDER, commands, files};
+#[cfg_attr(windows, allow(unused_imports))]
 pub use engine::node_of;
 
 use super::Data;

@@ -8,7 +8,7 @@ cargo test
 cargo run -- --help        # command-line tools
 ```
 
-`./build.sh …` is the same as `cargo …`. If `~/.cache/audiodeck-build/env.sh` exists, it uses the private toolchain in that folder, so nothing has to be installed system-wide. Delete the folder to get the space back.
+`./build.sh …` is the same as `cargo …`, and with package names or nothing it is `./package.sh`, for all five packages. If `~/.cache/audiodeck-build/env.sh` exists, it uses the private toolchain in that folder, so nothing has to be installed system-wide. Delete the folder to get the space back.
 
 ## Packages
 
@@ -25,6 +25,8 @@ The Windows program is built on Linux with the `x86_64-pc-windows-gnullvm` targe
 
 Linux is delivered as a Flatpak: see [packaging/flatpak](../packaging/flatpak/README.md). Windows is delivered through the Microsoft Store: see [packaging/windows](../packaging/windows/README.md).
 
+No key is needed: `credit/credit.txt` comes sealed, leave it as it is. (The maker builds with `app-keys build`, which checks the seal first.)
+
 ## Where things are
 
 | file | |
@@ -34,6 +36,7 @@ Linux is delivered as a Flatpak: see [packaging/flatpak](../packaging/flatpak/RE
 | `src/jacks.rs` | sockets: names, places, colours, plugged in or not |
 | `src/effects.rs` | equalizer and microphone effects: a PipeWire filter chain, or Equalizer APO on Windows |
 | `src/mixer.rs` `src/alsa.rs` | the Hardware mixer page, made from the controls of the card's driver (Linux) |
+| `src/credit.rs` `credit/` | who made it, sealed, and the check at the start |
 | `src/hid.rs` `src/session.rs` `src/template.rs` | USB devices with their own protocol |
 | `src/profile.rs` `src/packs.rs` | device profiles and downloads |
 | `src/learn.rs` `src/ui/teach.rs` | teaching a new device |

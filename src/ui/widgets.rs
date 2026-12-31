@@ -402,10 +402,20 @@ pub fn strip(ui: &mut Ui, p: &Palette, s: &Strip, v: &mut f64) -> (bool, bool) {
         ui.spacing_mut().item_spacing.y = 6.0;
         let (head, r) = ui.allocate_exact_size(vec2(width, 62.0), Sense::hover());
         icon_at(ui.painter(), pos2(head.center().x, head.top() + 12.0), s.icon, 20.0, if s.on { p.a } else { p.text3 });
-        let mut job = egui::text::LayoutJob::simple(s.label.into(), semi(12.5), if s.on { p.text } else { p.text2 }, width - 10.0);
-        job.halign = Align::Center;
-        job.wrap.max_rows = 2;
-        ui.painter().galley(pos2(head.center().x, head.top() + 28.0), ui.ctx().fonts_mut(|f| f.layout_job(job)), p.text);
+        // an app's second line says what it plays
+        let (name, plays) = s.label.split_once('\n').unwrap_or((s.label, ""));
+        let mut y = head.top() + 28.0;
+        for (text, font, color, rows) in [(name, semi(12.5), if s.on { p.text } else { p.text2 }, if plays.is_empty() { 2 } else { 1 }), (plays, body(11.5), p.text2, 1)] {
+            if text.is_empty() { continue; }
+            let mut job = egui::text::LayoutJob::simple(text.into(), font, color, width - 10.0);
+            job.halign = Align::Center;
+            job.wrap.max_rows = rows;
+            job.wrap.break_anywhere = rows == 1;
+            let g = ui.ctx().fonts_mut(|f| f.layout_job(job));
+            let high = g.size().y;
+            ui.painter().galley(pos2(head.center().x, y), g, color);
+            y += high + 1.0;
+        }
         if let Some(d) = s.hint { r.on_hover_text(d); }
         let sound = s.sound(ui);
         if sound.now.is_some() { let (r, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover()); s.peak(ui.painter(), p, r.center(), Align2::CENTER_CENTER, &sound); }
@@ -432,7 +442,7 @@ fn strip_row(ui: &mut Ui, p: &Palette, s: &Strip, v: &mut f64) -> (bool, bool) {
     // everything is centred on the track, which has its scale below it
     let line = 2.0 * MIDDLE * p.scale.max(0.8);
     let name = |ui: &mut Ui, width: f32, high: f32| {
-        let g = ui.painter().layout(s.label.into(), semi(13.5), if s.on { p.text } else { p.text2 }, width - 32.0);
+        let g = ui.painter().layout(s.label.lines().next().unwrap_or("").into(), semi(13.5), if s.on { p.text } else { p.text2 }, width - 32.0);
         let hint = s.hint.filter(|_| wide).map(|h| ui.painter().layout(h.into(), body(12.0), p.text2, width - 32.0));
         let beside = sound.now.is_some() && 32.0 + g.size().x + 10.0 + 92.0 <= width;
         let below_it = sound.now.is_some() && !beside;
@@ -528,31 +538,6 @@ pub fn unit(ui: &mut Ui, p: &Palette, count: usize, mut draw: impl FnMut(&mut Ui
         else { ui.horizontal_top(|ui| { ui.spacing_mut().item_spacing.x = 0.0; for i in 0..count { ui.push_id(i, |ui| draw(ui, i)); } }); }
     }).response.rect;
     ui.painter().set(edge, epaint::RectShape::new(r, p.radius * 0.8, p.bg.gamma_multiply(0.35), Stroke::new(1.0, mix(p.stroke, p.a, 0.35)), StrokeKind::Inside));
-}
-/// A choice and the level it belongs to, as one: the choice above a slider, or beside a fader or knob.
-pub fn linked(ui: &mut Ui, p: &Palette, mut draw: impl FnMut(&mut Ui, bool)) {
-    let Some(w) = strip_width(p) else { draw(ui, false); ui.add_space(4.0); draw(ui, true); return };
-    let side = (ui.available_width() - w - 14.0).max(120.0);
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| { ui.set_width(w); draw(ui, true); });
-        ui.add_space(6.0);
-        ui.vertical(|ui| { ui.set_width(side); draw(ui, false); });
-    });
-}
-/// Cards next to each other where there is room for two, else below each other.
-pub fn in_pairs(ui: &mut Ui, p: &Palette, count: usize, mut draw: impl FnMut(&mut Ui, usize)) {
-    let gap = 12.0;
-    let two = ui.available_width() >= 700.0 && count > 1;
-    let width = if two { (ui.available_width() - gap) / 2.0 } else { ui.available_width() };
-    for i in (0..count).step_by(if two { 2 } else { 1 }) {
-        if i > 0 { ui.add_space(gap); }
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for n in i..(i + if two { 2 } else { 1 }).min(count) {
-                ui.push_id(n, |ui| ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| { ui.spacing_mut().item_spacing.x = 8.0; ui.set_width(width); card(ui, p, |ui| draw(ui, n)); }));
-            }
-        });
-    }
 }
 
 /// Levels with other settings (asked for as None) next to them when there is room, else below.
@@ -893,13 +878,6 @@ pub fn socket(ui: &mut Ui, p: &Palette, j: &crate::jacks::Jack) -> Rect {
     r.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}, {}: {state}", j.name, j.place)));
     r.rect
 }
-/// A socket that can be picked, with a line of text under its name.
-pub fn socket_tile(ui: &mut Ui, p: &Palette, j: &crate::jacks::Jack, text: &str, picked: bool) -> Response {
-    let r = draw_socket(ui, p, j, text, picked, false, Sense::click());
-    r.widget_info(|| WidgetInfo::selected(Role::Button, true, picked, format!("{}, {text}", j.name)));
-    if r.hovered() || r.has_focus() { ui.painter().rect_stroke(r.rect.shrink(1.0), 10.0, Stroke::new(1.8, p.a), StrokeKind::Inside); }
-    r.on_hover_cursor(CursorIcon::PointingHand)
-}
 /// One of several big choices: an icon with its name.
 pub fn tile(ui: &mut Ui, p: &Palette, icon: &str, text: &str, on: bool) -> Response {
     let (rect, r) = ui.allocate_exact_size(vec2(150.0, 100.0), Sense::click());
@@ -1081,7 +1059,8 @@ mod tests {
 }
 
 /// A level strip that isn't one of the device's own controls, drawn in a row with them: the Mixer's own channels.
-pub struct Extra { pub id: String, pub icon: &'static str, pub label: String, pub hint: Option<String>, pub on: bool, pub enabled: bool, pub max: f64, pub value: f64,
+pub struct Extra { pub id: String, pub icon: &'static str, pub label: String, pub hint: Option<String>, /// What an app plays now.
+    pub plays: Option<String>, pub on: bool, pub enabled: bool, pub max: f64, pub value: f64,
     pub level: Option<f32>, pub decibels: bool, pub button: (String, bool), pub choice: Option<(String, Vec<(String, bool)>)>, pub first: bool,
     /// The heading it stands under in the Mixer: Hardware or Apps; empty for the main level.
     pub group: &'static str }
@@ -1089,7 +1068,8 @@ pub struct Extra { pub id: String, pub icon: &'static str, pub label: String, pu
 pub struct ExtraHit { pub value: Option<f64>, pub clicked: bool, pub pick: Option<usize> }
 pub fn extra(ui: &mut Ui, p: &Palette, e: &Extra) -> ExtraHit {
     let mut v = e.value;
-    let s = Strip { icon: e.icon, label: &e.label, hint: e.hint.as_deref(), on: e.on, enabled: e.enabled, range: Range { min: 0.0, max: e.max, step: 1.0 }, unit: "%", note: None, level: e.level, decibels: e.decibels, shine: false, button: Some((&e.button.0, e.button.1, true)) };
+    let label = match &e.plays { Some(t) => format!("{}\n{t}", e.label), None => e.label.clone() };
+    let s = Strip { icon: e.icon, label: &label, hint: e.hint.as_deref(), on: e.on, enabled: e.enabled, range: Range { min: 0.0, max: e.max, step: 1.0 }, unit: "%", note: None, level: e.level, decibels: e.decibels, shine: false, button: Some((&e.button.0, e.button.1, true)) };
     let mut hit = ExtraHit::default();
     ui.vertical(|ui| {
         let (changed, clicked) = strip(ui, p, &s, &mut v);

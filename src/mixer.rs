@@ -21,19 +21,19 @@ fn split(name: &str) -> (String, &'static str, &'static str) {
     (base.trim().to_string(), dir, part)
 }
 
-fn is_input(base: &str) -> bool {
+pub fn is_input(base: &str) -> bool {
     let b = base.to_lowercase();
     ["mic", "line", "cd", "aux", "what u hear", "spdif-in", "bluetooth", "usb host", "input"].iter().any(|k| b.starts_with(k) || b.contains(" mic")) && !b.starts_with("line out") && !b.starts_with("line-out")
 }
 
 /// An input's everyday name: the same under "What you hear" and "What you record", so one input reads as one thing.
-fn input_name(base: &str) -> String {
+pub fn input_name(base: &str) -> String {
     match base.to_lowercase().as_str() {
         "line" => "Line in".into(), "mic" => "Microphone".into(), "front mic" => "Front microphone".into(), "rear mic" => "Rear microphone".into(),
         "cd" => "CD".into(), "aux" => "Aux in".into(), "spdif-in" => "Digital in".into(), _ => base.to_string(),
     }
 }
-fn input_icon(b: &str) -> &'static str {
+pub fn input_icon(b: &str) -> &'static str {
     if b.contains("mic") { "Microphone" } else if b.contains("bluetooth") { "Bluetooth" } else if b.contains("spdif") { "Toslink" } else if b.contains("usb") { "Usb" } else if b.contains("cd") { "Disc" } else { "Import" }
 }
 

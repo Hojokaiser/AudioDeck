@@ -66,13 +66,15 @@ modules:
           -Zunstable-options -Cpanic=immediate-abort -Zlocation-detail=none -Cforce-unwind-tables=no -Cllvm-args=-enable-machine-outliner=always
           -Clink-arg=-Wl,--icf=all,-z,pack-relative-relocs,--no-eh-frame-hdr,-T,/run/build/audiodeck/packaging/flatpak/no-eh-frame.ld
     build-commands:
-      - cargo build --release --locked --target $(uname -m)-unknown-linux-gnu -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size
+      # with flatpak-builder --ccache the libraries are kept there, so they are downloaded only once
+      - if [ -d /run/ccache ]; then export CARGO_HOME=/run/ccache/cargo; fi; cargo build --release --locked --target $(uname -m)-unknown-linux-gnu -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size
       - install -Dm755 target/$(uname -m)-unknown-linux-gnu/release/audiodeck /app/bin/audiodeck
       - install -d /app/share/audiodeck && cp -r profiles /app/share/audiodeck/ && rm -r /app/share/audiodeck/profiles/schema   # only for writing profiles, and online
       - install -Dm644 packaging/flatpak/org.audiodeck.AudioDeck.desktop -t /app/share/applications
       - install -Dm644 packaging/flatpak/org.audiodeck.AudioDeck.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 -t /app/share/licenses/audiodeck LICENSE NOTICE
       - install -Dm644 packaging/flatpak/icon.svg /app/share/icons/hicolor/scalable/apps/org.audiodeck.AudioDeck.svg
     sources:
       - type: dir
         path: ../..
-        skip: [old-dotnet, dist, target, docs, AudioDeck-Android, AudioDeck-AppImage, AudioDeck-Flatpak, AudioDeck-Linux, AudioDeck-PAF, AudioDeck-Setup, AudioDeck-Source, AudioDeck-Store]
+        skip: [keys, pictures, dist, target, docs, AudioDeck-Android, AudioDeck-AppImage, AudioDeck-Flatpak, AudioDeck-Linux, AudioDeck-PAF, AudioDeck-Setup, AudioDeck-Source, AudioDeck-Store]

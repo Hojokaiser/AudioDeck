@@ -605,11 +605,6 @@ impl Ctx<'_> {
 
 fn p_gray() -> Color32 { Color32::from_rgba_unmultiplied(128, 128, 128, 90) }
 
-pub fn value_text(ui: &mut Ui, p: &Palette, t: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().max(40.0), 24.0), Sense::hover());
-    ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, t, body(12.5), p.text2);
-}
-
 pub fn status_line(ui: &mut Ui, p: &Palette, s: (&str, Color32)) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());

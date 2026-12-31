@@ -8,6 +8,7 @@ mod app;
 mod cast;
 mod cli;
 mod components;
+mod credit;
 mod detect;
 mod effects;
 mod hid;
@@ -17,6 +18,8 @@ mod layout;
 mod learn;
 mod mixer;
 mod net;
+#[cfg(target_os = "linux")]
+mod outputs;
 mod picture;
 #[cfg(target_os = "linux")]
 mod routes;
@@ -29,11 +32,27 @@ mod ui;
 use components::profiles::{packs, profile, template};
 use session::Val;
 
+/// Starts a program that goes on by itself, and takes note when it ends: otherwise its entry stays in the system's list.
+fn apart(mut c: std::process::Command) -> std::io::Result<()> { let mut p = c.spawn()?; std::thread::spawn(move || p.wait()); Ok(()) }
+
 fn main() {
+    // Large blocks (a picture being unpacked) go back to the system at once, instead of staying with the program.
+    // SAFETY: sets one number of the C library
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024); }
+    // A recording must never go over to another source when its own is missing or goes away: that could be the microphone.
+    // SAFETY: nothing else runs yet
+    #[cfg(target_os = "linux")]
+    unsafe { std::env::set_var("PULSE_PROP", "node.dont-fallback=true node.dont-reconnect=true"); }
     // the one crypto library in here, for downloads and Chromecast alike
     #[allow(deprecated)] // as in cast: post-quantum key exchange is not needed here
     let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // a copy whose credit was changed says so and does nothing else; only started as a window it opens one
+    if !credit::genuine() {
+        console();
+        std::process::exit(credit::changed(args.iter().all(|x| ["--device", "--page", "--skin", "--size"].contains(&x.as_str()) || !x.starts_with("--"))));
+    }
     let mut a = app::Args::default();
     let mut it = args.iter();
     while let Some(x) = it.next() {
@@ -57,13 +76,28 @@ fn main() {
     // the Store app's startup task starts AudioDeck without arguments: then only the tray icon
     #[cfg(windows)]
     if crate::tray::started_by_windows() { std::process::exit(crate::tray::background()); }
-    let _window = if a.screenshot.is_none() { tray::ensure(); tray::window_lock() } else { None };
+    let lock = if a.screenshot.is_none() { tray::awake(); tray::ensure(); tray::window_lock() } else { None };
+    // a second window leaves the network speakers to the first: they would get everything twice
+    a.first = lock.is_some();
     if let Err(e) = window(a) {
         eprintln!("{e}");
+        // The graphics card's driver doesn't work, as after an update without a restart: once more, drawn by the processor.
+        #[cfg(target_os = "linux")]
+        if std::env::var_os(PLAIN).is_none() {
+            use std::os::unix::process::CommandExt;
+            drop(lock);
+            if let Ok(exe) = std::env::current_exe() {
+                let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env(PLAIN, "1").env("LIBGL_ALWAYS_SOFTWARE", "1").env("__GLX_VENDOR_LIBRARY_NAME", "mesa").exec();
+                eprintln!("{e}");
+            }
+        }
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("AudioDeck").set_description(format!("The window couldn't be opened: {e}")).show();
         std::process::exit(1);
     }
 }
+
+/// Set when the window is drawn without the graphics card.
+pub const PLAIN: &str = "AUDIODECK_PLAIN";
 
 fn window(args: app::Args) -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();

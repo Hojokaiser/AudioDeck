@@ -15,7 +15,7 @@ VIAddVersionKey "ProductName" "AudioDeck Portable"
 VIAddVersionKey "FileDescription" "AudioDeck Portable"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "MIT licence"
+VIAddVersionKey "LegalCopyright" "GPL-3 licence, Hojokaiser"
 Section
   ${IfNot} ${RunningX64}
   ${OrIfNot} ${AtLeastWin10}

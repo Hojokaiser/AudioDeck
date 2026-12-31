@@ -79,6 +79,7 @@ impl App {
         let segs = [Seg { label: "Switch", icon: Some("ToggleSwitch"), on: !p.tick }, Seg { label: "Tick box", icon: Some("CheckboxMarked"), on: p.tick }];
         let width = w::segmented_width(ui, &segs).min(ui.available_width());
         if let Some(i) = w::row(ui, &p, Some("ToggleSwitch"), "On and off", Some("How every on/off setting looks. Edit can change one item."), width, |ui| w::segmented(ui, &p, width, &segs)) { self.pick_tick(i == 1); }
+        w::separator(ui, &p);
         let sizes = [("Normal", 1.0), ("Large", 1.15), ("Larger", 1.3), ("Largest", 1.5)];
         let segs = sizes.map(|s| Seg { label: s.0, icon: None, on: (self.set.size - s.1).abs() < 0.01 });
         let width = w::segmented_width(ui, &segs).min(ui.available_width());
